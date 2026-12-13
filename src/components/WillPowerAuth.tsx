@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
 import {
   ArrowRight,
+  BatteryCharging,
   Check,
   ChevronLeft,
   KeyRound,
   LockKeyhole,
   Mail,
   Phone,
+  PlugZap,
   UserRound,
   CarFront,
   WalletCards,
@@ -17,11 +19,13 @@ interface WillPowerAuthProps {
 }
 
 type AuthMode = 'login' | 'signup' | 'otp';
+type ConnectorOption = 'GB/T' | 'CCS2' | 'Type2' | 'CHAdeMO';
 
-const VEHICLES = [
-  { id: 'byd', name: 'BYD Atto 3', detail: '60.5 kWh · CCS2' },
-  { id: 'tesla', name: 'Tesla Model Y', detail: '75 kWh · CCS2' },
-  { id: 'hyundai', name: 'Hyundai Ioniq 5', detail: '77.4 kWh · CCS2' },
+const CONNECTOR_OPTIONS: { id: ConnectorOption; label: string }[] = [
+  { id: 'GB/T', label: 'GB/T' },
+  { id: 'CCS2', label: 'CCS2' },
+  { id: 'Type2', label: 'Type 2' },
+  { id: 'CHAdeMO', label: 'CHAdeMO' },
 ];
 
 function normalizePhone(value: string) {
@@ -38,7 +42,10 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
   const [phone, setPhone] = useState('');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [vehicle, setVehicle] = useState('byd');
+  const [vehicleName, setVehicleName] = useState('');
+  const [batteryCapacity, setBatteryCapacity] = useState('');
+  const [connectorType, setConnectorType] = useState<ConnectorOption>('GB/T');
+  const [vehiclePlate, setVehiclePlate] = useState('');
   const [payment, setPayment] = useState('momo');
   const [code, setCode] = useState('');
   const [notice, setNotice] = useState('');
@@ -108,7 +115,13 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
             ? {
                 displayName: fullName.trim(),
                 email: email.trim(),
-                selectedEv: vehicle,
+                vehicleName: vehicleName.trim() || undefined,
+                batteryCapacityKwh:
+                  batteryCapacity.trim() && Number.isFinite(parseFloat(batteryCapacity)) && parseFloat(batteryCapacity) > 0
+                    ? parseFloat(batteryCapacity)
+                    : undefined,
+                connectorType,
+                vehiclePlate: vehiclePlate.trim() || undefined,
                 selectedGateway: payment,
               }
             : undefined,
@@ -216,13 +229,50 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
               <>
                 <div className="wp-field">
                   <span>Your vehicle</span>
-                  <div className="wp-choice-grid">
-                    {VEHICLES.map((item) => (
-                      <button key={item.id} className={vehicle === item.id ? 'wp-choice is-selected' : 'wp-choice'} onClick={() => setVehicle(item.id)}>
-                        <CarFront size={17} aria-hidden="true" />
-                        <strong>{item.name}</strong>
-                        <small>{item.detail}</small>
-                        {vehicle === item.id && <Check size={15} aria-hidden="true" />}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <span className="wp-input-wrap">
+                      <CarFront size={17} aria-hidden="true" />
+                      <input
+                        value={vehicleName}
+                        onChange={(event) => setVehicleName(event.target.value)}
+                        placeholder="Car name & model (e.g. BYD Atto 3)"
+                      />
+                    </span>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                      <span className="wp-input-wrap">
+                        <BatteryCharging size={17} aria-hidden="true" />
+                        <input
+                          value={batteryCapacity}
+                          onChange={(event) => setBatteryCapacity(event.target.value)}
+                          placeholder="Battery kWh (e.g. 60.5)"
+                          type="number"
+                          inputMode="decimal"
+                          min="1"
+                          step="0.1"
+                        />
+                      </span>
+                      <span className="wp-input-wrap">
+                        <input
+                          value={vehiclePlate}
+                          onChange={(event) => setVehiclePlate(event.target.value)}
+                          placeholder="Plate (optional)"
+                        />
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div className="wp-field">
+                  <span>Charger connector type</span>
+                  <div className="wp-payment-grid">
+                    {CONNECTOR_OPTIONS.map((item) => (
+                      <button
+                        type="button"
+                        key={item.id}
+                        className={connectorType === item.id ? 'wp-payment is-selected' : 'wp-payment'}
+                        onClick={() => setConnectorType(item.id)}
+                      >
+                        <PlugZap size={15} aria-hidden="true" />
+                        <span>{item.label}</span>
                       </button>
                     ))}
                   </div>

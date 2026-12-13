@@ -324,6 +324,9 @@ export interface VerifyOtpMetadata {
   displayName?: string;
   email?: string;
   selectedEv?: string;
+  vehicleName?: string;
+  batteryCapacityKwh?: number;
+  connectorType?: 'GB/T' | 'CCS2' | 'Type2' | 'CHAdeMO';
   selectedGateway?: string;
   vehiclePlate?: string;
 }
@@ -393,22 +396,19 @@ export function verifyOtp(
         error: 'Please create a profile with your full name before signing in.',
       };
     }
-    let make = 'BYD';
-    let model = 'Atto 3';
-    let batteryCapacityKwh = 60.5;
-    let connectorType = 'CCS2';
-
-    if (metadata?.selectedEv === 'tesla') {
-      make = 'Tesla';
-      model = 'Model Y';
-      batteryCapacityKwh = 75.0;
-      connectorType = 'CCS2';
-    } else if (metadata?.selectedEv === 'hyundai') {
-      make = 'Hyundai';
-      model = 'Ioniq 5';
-      batteryCapacityKwh = 77.4;
-      connectorType = 'CCS2';
-    }
+    const rawVehicleName = (metadata?.vehicleName || '').trim();
+    const vehicleParts = rawVehicleName ? rawVehicleName.split(/\s+/) : [];
+    const make = vehicleParts.length > 0 ? vehicleParts[0] : 'EV';
+    const model = vehicleParts.length > 1 ? vehicleParts.slice(1).join(' ') : rawVehicleName ? 'EV' : 'Vehicle';
+    const batteryCapacityKwh =
+      typeof metadata?.batteryCapacityKwh === 'number' && Number.isFinite(metadata.batteryCapacityKwh) && metadata.batteryCapacityKwh > 0
+        ? metadata.batteryCapacityKwh
+        : 60.5;
+    const validConnectors = ['GB/T', 'CCS2', 'Type2', 'CHAdeMO'] as const;
+    const connectorType: 'GB/T' | 'CCS2' | 'Type2' | 'CHAdeMO' =
+      metadata?.connectorType && (validConnectors as readonly string[]).includes(metadata.connectorType)
+        ? metadata.connectorType
+        : 'GB/T';
 
     let defaultPayment: 'MTN_MOMO' | 'TELECEL_CASH' | 'MASTERCARD' = 'MTN_MOMO';
     if (metadata?.selectedGateway === 'telecel') {
@@ -416,6 +416,8 @@ export function verifyOtp(
     } else if (metadata?.selectedGateway === 'card') {
       defaultPayment = 'MASTERCARD';
     }
+
+    const hasVehicleInfo = Boolean(rawVehicleName || metadata?.vehiclePlate?.trim());
 
     user = {
       id: `usr-gh-${Date.now().toString(36)}`,
@@ -425,7 +427,7 @@ export function verifyOtp(
       walletBalance: 0.00,
       heldEscrow: 0.00,
       defaultPaymentMethod: defaultPayment,
-      registeredVehicles: metadata?.vehiclePlate
+      registeredVehicles: hasVehicleInfo
         ? [
             {
               id: `veh-${Date.now().toString(36)}`,
@@ -433,8 +435,8 @@ export function verifyOtp(
               model,
               year: new Date().getFullYear(),
               batteryCapacityKwh,
-              connectorType: 'GB/T',
-              licensePlate: metadata.vehiclePlate,
+              connectorType,
+              licensePlate: metadata?.vehiclePlate?.trim() || '',
               isDefault: true,
             },
           ]
@@ -444,21 +446,31 @@ export function verifyOtp(
     };
     USERS_DB.set(normalized, user);
     saveUsersToDisk();
-  } else if (metadata && (metadata.displayName || metadata.email || metadata.vehiclePlate)) {
+  } else if (metadata && (metadata.displayName || metadata.email || metadata.vehicleName || metadata.vehiclePlate)) {
     if (metadata.displayName && metadata.displayName !== 'Wilpower Driver') {
       user.displayName = metadata.displayName;
     }
     if (metadata.email) user.email = metadata.email;
-    if (metadata.vehiclePlate && (!user.registeredVehicles || user.registeredVehicles.length === 0)) {
+    if ((metadata.vehicleName || metadata.vehiclePlate) && (!user.registeredVehicles || user.registeredVehicles.length === 0)) {
+      const rawVehicleName = (metadata.vehicleName || '').trim();
+      const vehicleParts = rawVehicleName ? rawVehicleName.split(/\s+/) : [];
+      const validConnectors = ['GB/T', 'CCS2', 'Type2', 'CHAdeMO'] as const;
+      const connectorType: 'GB/T' | 'CCS2' | 'Type2' | 'CHAdeMO' =
+        metadata.connectorType && (validConnectors as readonly string[]).includes(metadata.connectorType)
+          ? metadata.connectorType
+          : 'GB/T';
       user.registeredVehicles = [
         {
           id: `veh-${Date.now().toString(36)}`,
-          make: 'EV',
-          model: 'Driver Vehicle',
+          make: vehicleParts.length > 0 ? vehicleParts[0] : 'EV',
+          model: vehicleParts.length > 1 ? vehicleParts.slice(1).join(' ') : rawVehicleName ? 'EV' : 'Driver Vehicle',
           year: new Date().getFullYear(),
-          batteryCapacityKwh: 60.5,
-          connectorType: 'GB/T',
-          licensePlate: metadata.vehiclePlate,
+          batteryCapacityKwh:
+            typeof metadata.batteryCapacityKwh === 'number' && Number.isFinite(metadata.batteryCapacityKwh) && metadata.batteryCapacityKwh > 0
+              ? metadata.batteryCapacityKwh
+              : 60.5,
+          connectorType,
+          licensePlate: metadata.vehiclePlate?.trim() || '',
           isDefault: true,
         },
       ];
