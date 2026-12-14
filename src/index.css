@@ -2081,3 +2081,263 @@ html[data-wp-theme='light'] .wp-choice strong {
     padding-bottom: 86px !important;
   }
 }
+
+
+/* ==========================================================================
+   LIVE TURN-BY-TURN NAVIGATION COCKPIT (BOLT / UBER STYLE)
+   ========================================================================== */
+.wp-gps-puck {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(189, 242, 46, 0.22);
+  box-shadow: 0 0 0 6px rgba(189, 242, 46, 0.12);
+}
+.wp-gps-puck span {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #bdf22e;
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+.wp-gps-puck.is-heading i {
+  display: block;
+  width: 0;
+  height: 0;
+  border-left: 7px solid transparent;
+  border-right: 7px solid transparent;
+  border-bottom: 16px solid #bdf22e;
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.65));
+}
+
+.wp-nav-turn-banner {
+  position: absolute;
+  z-index: 600;
+  top: 16px;
+  left: 16px;
+  right: 16px;
+  max-width: 520px;
+  margin: 0 auto;
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid rgba(189, 242, 46, 0.35);
+  background: linear-gradient(180deg, rgba(13, 28, 18, 0.96) 0%, rgba(7, 17, 11, 0.96) 100%);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(18px);
+  color: #f8fbf4;
+}
+.wp-nav-turn-main {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 15px 16px;
+}
+.wp-nav-turn-main.is-arrived {
+  background: linear-gradient(135deg, rgba(189, 242, 46, 0.2), rgba(10, 24, 14, 0.96));
+}
+.wp-nav-turn-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(180deg, #caf948 0%, #b4e921 100%);
+  color: #07110b;
+  box-shadow: 0 6px 16px rgba(189, 242, 46, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+.wp-nav-turn-copy {
+  min-width: 0;
+  flex: 1;
+}
+.wp-nav-turn-copy small {
+  display: block;
+  font-size: 12px;
+  font-weight: 800;
+  color: #bdf22e;
+  letter-spacing: 0.02em;
+}
+.wp-nav-turn-copy strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 16px;
+  line-height: 1.25;
+  font-weight: 800;
+  color: #ffffff;
+}
+.wp-nav-turn-copy span {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: #b4c8b6;
+}
+.wp-nav-voice-btn {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  border: 1px solid rgba(207, 239, 200, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f4f8f2;
+  cursor: pointer;
+}
+.wp-nav-voice-btn:hover {
+  border-color: rgba(189, 242, 46, 0.45);
+  color: #bdf22e;
+}
+.wp-nav-turn-then {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  background: rgba(3, 10, 6, 0.78);
+  border-top: 1px solid rgba(207, 239, 200, 0.1);
+  font-size: 12px;
+  color: #9db4a1;
+}
+.wp-nav-turn-then strong {
+  color: #e2eee3;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wp-nav-driving-bar {
+  position: absolute;
+  z-index: 600;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  max-width: 520px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  border: 1px solid rgba(207, 239, 200, 0.16);
+  background: rgba(7, 17, 11, 0.94);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(18px);
+}
+.wp-nav-driving-metrics strong {
+  display: block;
+  font-size: 20px;
+  font-weight: 850;
+  color: #bdf22e;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+.wp-nav-driving-metrics span {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: #c2d4c5;
+  font-weight: 600;
+}
+.wp-nav-driving-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wp-nav-recenter-pill {
+  min-height: 38px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 11px;
+  border: 1px solid rgba(207, 239, 200, 0.18);
+  background: rgba(255, 255, 255, 0.07);
+  color: #f4f8f2;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.wp-nav-stop-btn {
+  min-height: 38px;
+  padding: 0 16px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 107, 107, 0.45);
+  background: rgba(255, 77, 77, 0.18);
+  color: #ff9c9c;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.wp-nav-cta-row {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.wp-nav-start-btn {
+  flex: 1.3;
+  min-height: 44px;
+  font-size: 12px;
+}
+.wp-nav-gmaps-btn {
+  flex: 0.85;
+  min-height: 44px;
+  font-size: 12px;
+  text-decoration: none;
+}
+
+button.wp-navigation-step {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--wp-line);
+  text-align: left;
+  cursor: pointer;
+  padding: 12px 6px;
+  border-radius: 8px;
+  transition: background 140ms ease;
+}
+button.wp-navigation-step:hover {
+  background: rgba(189, 242, 46, 0.05);
+}
+button.wp-navigation-step.is-current {
+  background: rgba(189, 242, 46, 0.1);
+}
+button.wp-navigation-step.is-current .wp-step-dir-badge {
+  background: #bdf22e;
+  color: #07110b;
+}
+.wp-nav-toggle-steps {
+  margin-top: 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* Full-screen driving mode on mobile */
+@media (max-width: 720px) {
+  .wp-navigation-shell.is-driving {
+    grid-template-rows: 1fr 0px !important;
+  }
+  .wp-navigation-shell.is-driving .wp-navigation-map,
+  .wp-navigation-shell.is-driving .wp-navigation-map .leaflet-container {
+    height: 100dvh !important;
+    min-height: 100dvh !important;
+  }
+  .wp-navigation-shell.is-driving .wp-navigation-panel {
+    display: none !important;
+  }
+  .wp-nav-turn-banner {
+    top: calc(12px + var(--sat));
+    left: 12px;
+    right: 12px;
+  }
+  .wp-nav-driving-bar {
+    left: 12px;
+    right: 12px;
+    bottom: calc(14px + var(--sab));
+  }
+}
