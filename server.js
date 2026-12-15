@@ -2095,6 +2095,11 @@ var Ocpp16Engine = class {
       const current = this.sockets.get(chargeBoxId);
       if (current && current.socket === socket) {
         this.sockets.delete(chargeBoxId);
+        telemetry.socketCount = 0;
+        const target = this.findStation(chargeBoxId);
+        if (target) {
+          target.isOnline = false;
+        }
       }
     });
   }
