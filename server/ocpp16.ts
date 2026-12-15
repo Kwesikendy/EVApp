@@ -1483,7 +1483,7 @@ export class Ocpp16Engine {
     telemetry.socketCount = 1;
 
     const station = this.findStation(chargeBoxId);
-    if (station && isRealHardware) {
+    if (station) {
       station.isOnline = true;
       station.lastHeartbeat = nowIso;
     }
