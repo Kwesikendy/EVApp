@@ -706,7 +706,7 @@ export class Ocpp16Engine {
     const station = this.findStation(chargeBoxId);
     const nowIso = new Date().toISOString();
 
-    if (station) {
+    if (station && isRealHardware) {
       station.isOnline = true;
       station.lastHeartbeat = nowIso;
     }
@@ -782,7 +782,7 @@ export class Ocpp16Engine {
       }
 
       case 'Heartbeat': {
-        if (station) {
+        if (station && isRealHardware) {
           station.isOnline = true;
           station.lastHeartbeat = nowIso;
         }
@@ -1165,7 +1165,7 @@ export class Ocpp16Engine {
         if (this.ctx.getActiveSession() && this.ctx.onRemoteStopSession) {
           this.ctx.onRemoteStopSession({ reason: resetType === 'Hard' ? 'HardReset' : 'SoftReset' });
         }
-        if (station) {
+        if (station && this.sockets.has(chargeBoxId)) {
           station.isOnline = true;
           station.lastHeartbeat = new Date().toISOString();
           station.connectors.forEach((c) => {
@@ -1483,7 +1483,7 @@ export class Ocpp16Engine {
     telemetry.socketCount = 1;
 
     const station = this.findStation(chargeBoxId);
-    if (station) {
+    if (station && isRealHardware) {
       station.isOnline = true;
       station.lastHeartbeat = nowIso;
     }

@@ -1404,16 +1404,16 @@ var Ocpp16Engine = class {
   // ==========================================
   // 4. HANDLE CHARGE POINT -> CENTRAL SYSTEM (SECTION 4)
   // ==========================================
-  handleChargePointCall(rawChargeBoxId, action, payload = {}, uniqueId = `msg-${Date.now()}`, isRealHardware = false, remoteAddress) {
+  handleChargePointCall(rawChargeBoxId, action, payload = {}, uniqueId = `msg-${Date.now()}`, isRealHardware2 = false, remoteAddress) {
     const chargeBoxId = this.normalizeChargeBoxId(rawChargeBoxId);
     const station = this.findStation(chargeBoxId);
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    if (station) {
+    if (station && isRealHardware2) {
       station.isOnline = true;
       station.lastHeartbeat = nowIso;
     }
     const rhw = this.rh(chargeBoxId);
-    if (isRealHardware) {
+    if (isRealHardware2) {
       rhw.hasRealConnection = true;
       rhw.lastSeenAt = nowIso;
       if (remoteAddress) rhw.remoteAddress = remoteAddress;
@@ -1449,7 +1449,7 @@ var Ocpp16Engine = class {
             }
           });
         }
-        if (isRealHardware) {
+        if (isRealHardware2) {
           rhw.lastBootNotification = {
             receivedAt: nowIso,
             chargePointVendor: payload.chargePointVendor,
@@ -1475,11 +1475,11 @@ var Ocpp16Engine = class {
         break;
       }
       case "Heartbeat": {
-        if (station) {
+        if (station && isRealHardware2) {
           station.isOnline = true;
           station.lastHeartbeat = nowIso;
         }
-        if (isRealHardware) {
+        if (isRealHardware2) {
           rhw.lastHeartbeat = nowIso;
         }
         responsePayload = {
@@ -1528,7 +1528,7 @@ var Ocpp16Engine = class {
             }
           }
         }
-        if (isRealHardware) {
+        if (isRealHardware2) {
           rhw.lastStatusNotification = {
             receivedAt: nowIso,
             connectorId,
@@ -1569,7 +1569,7 @@ var Ocpp16Engine = class {
             session.meterStartWh = meterStartWh;
           }
         }
-        if (isRealHardware) {
+        if (isRealHardware2) {
           rhw.lastStartTransaction = {
             receivedAt: nowIso,
             transactionId,
@@ -1619,7 +1619,7 @@ var Ocpp16Engine = class {
             }
           }
         }
-        if (isRealHardware) {
+        if (isRealHardware2) {
           rhw.lastMeterValues = {
             receivedAt: nowIso,
             connectorId: Number(payload.connectorId ?? 1),
@@ -1641,7 +1641,7 @@ var Ocpp16Engine = class {
         if (this.ctx.onRemoteStopSession) {
           this.ctx.onRemoteStopSession({ reason, meterStopWh });
         }
-        if (isRealHardware) {
+        if (isRealHardware2) {
           const meterStop = meterStopWh ?? 0;
           const startWh = rhw.lastStartTransaction?.meterStartWh ?? 0;
           const energyKwh = Math.max(0, (meterStop - startWh) / 1e3);
@@ -1807,7 +1807,7 @@ var Ocpp16Engine = class {
         if (this.ctx.getActiveSession() && this.ctx.onRemoteStopSession) {
           this.ctx.onRemoteStopSession({ reason: resetType === "Hard" ? "HardReset" : "SoftReset" });
         }
-        if (station) {
+        if (station && this.sockets.has(chargeBoxId)) {
           station.isOnline = true;
           station.lastHeartbeat = (/* @__PURE__ */ new Date()).toISOString();
           station.connectors.forEach((c) => {
@@ -2087,7 +2087,7 @@ var Ocpp16Engine = class {
     telemetry.connectedAt = nowIso;
     telemetry.socketCount = 1;
     const station = this.findStation(chargeBoxId);
-    if (station) {
+    if (station && isRealHardware) {
       station.isOnline = true;
       station.lastHeartbeat = nowIso;
     }
