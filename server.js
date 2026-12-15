@@ -2189,18 +2189,18 @@ function sendWebSocketTextFrame(socket, text) {
 function attachOcpp16WebSocketServer(httpServer, engine) {
   httpServer.on("upgrade", (req, socket, head) => {
     const rawUrl = req.url || "/";
-    const pathname = rawUrl.split("?")[0];
+    const pathname = rawUrl.split("?")[0].replace(/\/+/g, "/");
     let chargeBoxId = null;
-    const match16 = pathname.match(/^\/ocpp\/1\.6\/([^/]+)\/?$/i);
-    const matchOcpp = pathname.match(/^\/ocpp\/([^/]+)\/?$/i);
-    const matchRoot = pathname.match(/^\/(CL-[A-Z]+-\d+|19046744073709551615)\/?$/i);
+    const match16 = pathname.match(/^\/ocpp\/1\.6\/([^/]+)(?:\/.*)?$/i);
+    const matchOcpp = pathname.match(/^\/ocpp\/([^/]+)(?:\/.*)?$/i);
+    const matchRoot = pathname.match(/^\/(CL-[A-Z]+-\d+|19046744073709551615)(?:\/.*)?$/i);
     if (match16) {
       chargeBoxId = match16[1];
     } else if (matchOcpp && matchOcpp[1].toLowerCase() !== "1.6") {
       chargeBoxId = matchOcpp[1];
     } else if (matchRoot) {
       chargeBoxId = matchRoot[1];
-    } else if (pathname === "/ocpp/1.6" || pathname === "/ocpp") {
+    } else if (pathname === "/ocpp/1.6" || pathname === "/ocpp/1.6/" || pathname === "/ocpp" || pathname === "/ocpp/") {
       chargeBoxId = "CL-KSI-001";
     }
     if (!chargeBoxId) {
@@ -2214,18 +2214,19 @@ function attachOcpp16WebSocketServer(httpServer, engine) {
     }
     const acceptKey = crypto4.createHash("sha1").update(wsKey + WS_MAGIC_GUID).digest("base64");
     const requestedProtocols = String(req.headers["sec-websocket-protocol"] || "").split(",").map((s) => s.trim()).filter(Boolean);
-    const selectedSubprotocol = requestedProtocols.find((p) => p.toLowerCase() === "ocpp1.6") || requestedProtocols[0] || "ocpp1.6";
+    const selectedSubprotocol = requestedProtocols.find((p) => p.toLowerCase() === "ocpp1.6") || requestedProtocols[0] || "";
     const responseHeaders = [
       "HTTP/1.1 101 Switching Protocols",
       "Upgrade: websocket",
       "Connection: Upgrade",
       `Sec-WebSocket-Accept: ${acceptKey}`,
-      `Sec-WebSocket-Protocol: ${selectedSubprotocol}`,
+      ...selectedSubprotocol ? [`Sec-WebSocket-Protocol: ${selectedSubprotocol}`] : [],
       "\r\n"
     ];
     socket.write(responseHeaders.join("\r\n"));
-    const remoteAddress = req.socket.remoteAddress || "127.0.0.1";
-    engine.registerWebSocketConnection(chargeBoxId, socket, remoteAddress, selectedSubprotocol);
+    const forwardedFor = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+    const remoteAddress = forwardedFor || req.socket.remoteAddress || "127.0.0.1";
+    engine.registerWebSocketConnection(chargeBoxId, socket, remoteAddress, selectedSubprotocol || "ocpp1.6");
     let buffer = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
     const processBuffer = () => {
       while (buffer.length >= 2) {
