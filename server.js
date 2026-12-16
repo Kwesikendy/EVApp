@@ -8,6 +8,7 @@ import path3 from "path";
 import fs3 from "fs";
 
 // server/auth.ts
+import { Pool } from "pg";
 import fs from "fs";
 import path from "path";
 import os from "os";
@@ -89,16 +90,92 @@ function loadUsersFromDisk() {
   }
   return map;
 }
+var pgPool = null;
+var pgReady = false;
+function getDatabaseUrl() {
+  return (process.env.DATABASE_URL || "").replace(/^["']|["']$/g, "").trim();
+}
+function ensurePgPool() {
+  const url = getDatabaseUrl();
+  if (!url || !/^postgres(ql)?:\/\//i.test(url)) return null;
+  if (!pgPool) {
+    pgPool = new Pool({
+      connectionString: url,
+      ssl: url.includes("localhost") || url.includes("127.0.0.1") ? false : { rejectUnauthorized: false },
+      max: 5,
+      idleTimeoutMillis: 3e4
+    });
+    pgPool.on("error", (err) => {
+      console.error("[Wilpower DB] Postgres pool error:", err.message);
+    });
+  }
+  return pgPool;
+}
+async function initUserStore() {
+  const pool = ensurePgPool();
+  if (!pool) {
+    console.log("[Wilpower DB] DATABASE_URL not set; using local disk store:", USERS_FILE);
+    return;
+  }
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS wilpower_users (
+        phone_number TEXT PRIMARY KEY,
+        data JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    const result = await pool.query("SELECT phone_number, data FROM wilpower_users");
+    let loaded = 0;
+    for (const row of result.rows) {
+      const user = row.data;
+      if (user && user.phoneNumber) {
+        const key = normalizeGhanaPhoneNumber(user.phoneNumber);
+        USERS_DB.set(key, user);
+        loaded++;
+      }
+    }
+    pgReady = true;
+    console.log(`[Wilpower DB] Connected to Postgres (${loaded} driver accounts loaded).`);
+  } catch (err) {
+    console.error("[Wilpower DB] Postgres init failed (falling back to local disk):", err?.message || err);
+  }
+}
+function isPostgresActive() {
+  return pgReady;
+}
+function syncUsersToPostgres(users) {
+  if (!pgReady || !pgPool) return;
+  const pool = pgPool;
+  void (async () => {
+    for (const user of users) {
+      if (!user?.phoneNumber) continue;
+      const key = normalizeGhanaPhoneNumber(user.phoneNumber);
+      try {
+        await pool.query(
+          `INSERT INTO wilpower_users (phone_number, data, updated_at)
+           VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (phone_number)
+           DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+          [key, JSON.stringify(user)]
+        );
+      } catch (err) {
+        console.error("[Wilpower DB] Failed to upsert user to Postgres:", key, err?.message || err);
+      }
+    }
+  })();
+}
 function saveUsersToDisk() {
+  const list = Array.from(USERS_DB.values());
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    const list = Array.from(USERS_DB.values());
     fs.writeFileSync(USERS_FILE, JSON.stringify(list, null, 2), "utf-8");
   } catch (err) {
     console.error("[XCharge DB] Failed to persist users to disk:", err);
   }
+  syncUsersToPostgres(list);
 }
 var USERS_DB = loadUsersFromDisk();
 function normalizeGhanaPhoneNumber(rawPhone) {
@@ -2841,7 +2918,8 @@ app.get("/api/health", (_req, res) => {
     citrineOsBridge: "CONNECTED",
     ocppVersion: "OCPP 1.6J Edition 2 / 2.0.1",
     activeSessions: ACTIVE_SESSION ? 1 : 0,
-    greenwoodStatus: STATIONS[0]?.isOnline ? "ONLINE" : "OFFLINE"
+    greenwoodStatus: STATIONS[0]?.isOnline ? "ONLINE" : "OFFLINE",
+    database: isPostgresActive() ? "postgres" : "local-json"
   });
 });
 app.get("/api/admin/auth/config", (_req, res) => {
@@ -3927,6 +4005,7 @@ app.put("/api/user/profile", (req, res) => {
   res.json(updated);
 });
 async function startServer() {
+  await initUserStore();
   const httpServer = http.createServer(app);
   attachOcpp16WebSocketServer(httpServer, ocpp16Engine);
   const isBundledProd = process.env.NODE_ENV === "production" || Boolean(process.argv[1] && /(?:^|[\\/])server\.(?:js|cjs)$/.test(process.argv[1]));

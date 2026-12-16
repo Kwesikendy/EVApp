@@ -15,6 +15,8 @@ import type {
 } from './src/types';
 import {
   sendOtp,
+  initUserStore,
+  isPostgresActive,
   verifyOtp,
   getUserProfile,
   getAllUsers,
@@ -673,6 +675,7 @@ app.get('/api/health', (_req, res) => {
     ocppVersion: 'OCPP 1.6J Edition 2 / 2.0.1',
     activeSessions: ACTIVE_SESSION ? 1 : 0,
     greenwoodStatus: STATIONS[0]?.isOnline ? 'ONLINE' : 'OFFLINE',
+    database: isPostgresActive() ? 'postgres' : 'local-json',
   });
 });
 
@@ -1959,6 +1962,7 @@ app.put('/api/user/profile', (req, res) => {
 
 // --- VITE & SERVER STARTUP (WITH NATIVE RFC 6455 OCPP 1.6J WEBSOCKET INGRESS) ---
 async function startServer() {
+  await initUserStore();
   const httpServer = http.createServer(app);
 
   // Attach native OCPP 1.6J WebSocket server before Vite HMR so /ocpp/1.6/:chargeBoxId upgrades cleanly

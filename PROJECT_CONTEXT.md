@@ -42,7 +42,7 @@
 - **Execution:** `tsx server.ts` running on `http://0.0.0.0:5173`.
 - **Telephony & SMS Gateway:** Official **Moolre Ghana Messaging Gateway** (`https://api.moolre.com/open/sms/send`).
 - **Payment Switch:** Ghana Mobile Money Switch ([`server/momo.ts`](file:///d:/xcharge-ev-platform/server/momo.ts)) supporting MTN MoMo (`*170#`), Telecel Cash (`*110#`), Mastercard 3D Secure, and telco webhook confirmation.
-- **Local Persistence Store:** Atomic JSON multi-user file store in [`data/users.json`](file:///d:/xcharge-ev-platform/data/users.json) (and Hostinger persistent `~/.wilpower-data`) for 100% resilient data survival across server restarts.
+- **Cloud Persistence Store:** Automatic PostgreSQL (`DATABASE_URL`, Supabase/Render Postgres `wilpower_users` table via `pg` in [`server/auth.ts`](file:///d:/xcharge-ev-platform/server/auth.ts)) with atomic JSON fallback ([`data/users.json`](file:///d:/xcharge-ev-platform/data/users.json)) so driver profiles, vehicles, `GH₵` wallets, and Paystack receipts survive every cloud redeploy permanently.
 - **Operations Portal (`/admin`):** Tactile minimalist Night Drive dashboard in [`src/components/WilpowerAdmin.tsx`](file:///d:/xcharge-ev-platform/src/components/WilpowerAdmin.tsx) with Customer Accounts & Charging History, per-customer and per-station `GH₵/kWh` tariff management, OCPP 1.6J CSMS controls, and recessed/bevelled soft-UI controls.
 - **Cloud Database:** Google Cloud Firestore ready (provisioned via [`firebase-applet-config.json`](file:///d:/xcharge-ev-platform/firebase-applet-config.json)).
 

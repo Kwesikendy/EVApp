@@ -1,6 +1,8 @@
+import { Pool } from 'pg';
+
 /**
- * Authentication and SMS OTP Engine with Arkesel Gateway Integration
- * Supports live Arkesel SMS dispatch and developer fallback testing.
+ * Authentication and SMS OTP Engine with Moolre Gateway Integration
+ * Supports live Moolre SMS dispatch and Postgres (Supabase/Render) + local JSON persistence.
  */
 
 interface OtpRecord {
@@ -153,16 +155,102 @@ function loadUsersFromDisk(): Map<string, UserProfile> {
   return map;
 }
 
+let pgPool: Pool | null = null;
+let pgReady = false;
+
+function getDatabaseUrl(): string {
+  return (process.env.DATABASE_URL || '').replace(/^["']|["']$/g, '').trim();
+}
+
+function ensurePgPool(): Pool | null {
+  const url = getDatabaseUrl();
+  if (!url || !/^postgres(ql)?:\/\//i.test(url)) return null;
+  if (!pgPool) {
+    pgPool = new Pool({
+      connectionString: url,
+      ssl: url.includes('localhost') || url.includes('127.0.0.1') ? false : { rejectUnauthorized: false },
+      max: 5,
+      idleTimeoutMillis: 30_000,
+    });
+    pgPool.on('error', (err) => {
+      console.error('[Wilpower DB] Postgres pool error:', err.message);
+    });
+  }
+  return pgPool;
+}
+
+/**
+ * Initialize external Postgres persistence (Supabase / Render Postgres) if DATABASE_URL is set.
+ * Hydrates USERS_DB on server startup so accounts, vehicles, and GH₵ wallets survive redeploys.
+ */
+export async function initUserStore(): Promise<void> {
+  const pool = ensurePgPool();
+  if (!pool) {
+    console.log('[Wilpower DB] DATABASE_URL not set; using local disk store:', USERS_FILE);
+    return;
+  }
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS wilpower_users (
+        phone_number TEXT PRIMARY KEY,
+        data JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    const result = await pool.query('SELECT phone_number, data FROM wilpower_users');
+    let loaded = 0;
+    for (const row of result.rows) {
+      const user = row.data as UserProfile;
+      if (user && user.phoneNumber) {
+        const key = normalizeGhanaPhoneNumber(user.phoneNumber);
+        USERS_DB.set(key, user);
+        loaded++;
+      }
+    }
+    pgReady = true;
+    console.log(`[Wilpower DB] Connected to Postgres (${loaded} driver accounts loaded).`);
+  } catch (err: any) {
+    console.error('[Wilpower DB] Postgres init failed (falling back to local disk):', err?.message || err);
+  }
+}
+
+export function isPostgresActive(): boolean {
+  return pgReady;
+}
+
+function syncUsersToPostgres(users: UserProfile[]): void {
+  if (!pgReady || !pgPool) return;
+  const pool = pgPool;
+  void (async () => {
+    for (const user of users) {
+      if (!user?.phoneNumber) continue;
+      const key = normalizeGhanaPhoneNumber(user.phoneNumber);
+      try {
+        await pool.query(
+          `INSERT INTO wilpower_users (phone_number, data, updated_at)
+           VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (phone_number)
+           DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+          [key, JSON.stringify(user)]
+        );
+      } catch (err: any) {
+        console.error('[Wilpower DB] Failed to upsert user to Postgres:', key, err?.message || err);
+      }
+    }
+  })();
+}
+
 export function saveUsersToDisk(): void {
+  const list = Array.from(USERS_DB.values());
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    const list = Array.from(USERS_DB.values());
     fs.writeFileSync(USERS_FILE, JSON.stringify(list, null, 2), 'utf-8');
   } catch (err) {
     console.error('[XCharge DB] Failed to persist users to disk:', err);
   }
+  syncUsersToPostgres(list);
 }
 
 // User persistent database loaded from disk
