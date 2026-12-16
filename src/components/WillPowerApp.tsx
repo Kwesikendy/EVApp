@@ -52,6 +52,7 @@ import {
 } from 'lucide-react';
 import { MastercardLogo, MtnMomoLogo, TelecelLogo } from './PaymentLogos';
 import { NavigationView } from './NavigationView';
+import { MapHomeView } from './MapHomeView';
 
 type View = 'home' | 'discover' | 'charging' | 'wallet' | 'operator';
 type AuthStep = 'entry' | 'otp';
@@ -180,7 +181,7 @@ const defaultStation: Station = {
   stationId: 'CL-KSI-001',
   pileNumber: '19046744073709551615',
   name: 'Greenwood Event Center Station 1',
-  imageUrl: '/stations/station-a.jpg?v=2',
+  imageUrl: '/stations/station-a.jpg?v=3',
   operator: 'Wilpower Charge Network',
   address: 'Opoku Bandoh Plaza, Asokwa Newroad, Eastern Bypass, Kumasi',
   latitude: 6.6697479,
@@ -200,7 +201,7 @@ const defaultStation: Station = {
       id: 101,
       connectorId: 1,
       label: 'Outlet A',
-      imageUrl: '/stations/station1-outlet-a.jpg?v=2',
+      imageUrl: '/stations/station1-outlet-a.jpg?v=3',
       type: 'GB/T',
       maxPowerKw: 160,
       currentPowerKw: 0,
@@ -212,7 +213,7 @@ const defaultStation: Station = {
       id: 102,
       connectorId: 2,
       label: 'Outlet B',
-      imageUrl: '/stations/station1-outlet-b.jpg?v=2',
+      imageUrl: '/stations/station1-outlet-b.jpg?v=3',
       type: 'GB/T',
       maxPowerKw: 160,
       currentPowerKw: 0,
@@ -319,7 +320,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
   }, [user]);
   const [theme, setTheme] = useState<ThemeMode>(() => loadSavedTheme());
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
-  const [view, setView] = useState<View>('home');
+  const [view, setView] = useState<View>('discover');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [operatorMode, setOperatorMode] = useState<'real' | 'simulator'>('real');
   const [stations, setStations] = useState<Station[]>([defaultStation]);
@@ -1225,10 +1226,10 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
   }
 
   const navItems: Array<{ id: View; label: string; icon: React.ComponentType<{ size?: number }> }> = [
-    { id: 'home', label: 'Overview', icon: LayoutGrid },
-    { id: 'discover', label: 'Find Charger', icon: Compass },
+    { id: 'discover', label: 'Map', icon: MapPin },
     { id: 'charging', label: 'Charging', icon: BatteryCharging },
-    { id: 'wallet', label: 'MoMo Wallet', icon: Wallet },
+    { id: 'wallet', label: 'Wallet', icon: Wallet },
+    { id: 'home', label: 'Overview', icon: LayoutGrid },
   ];
 
   const themeOptions: Array<{ id: ThemeMode; label: string; detail: string; icon: React.ComponentType<{ size?: number }> }> = [
@@ -1552,184 +1553,20 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
           )}
 
           {view === 'discover' && (
-            <section className="wp-page">
-              <div className="wp-page-header">
-                <div>
-                  <span className="wp-kicker">CHARGING NETWORK</span>
-                  <h1>Find a Wilpower hub.</h1>
-                  <p>Select Outlet A (GB/T) or Outlet B (GB/T), reserve a connector ahead of arrival, or start an OCPP 1.6J session immediately.</p>
-                </div>
-              </div>
-
-              <div className="wp-discover-grid">
-                <div className="wp-station-panel">
-                  <div className="wp-search">
-                    <Search size={16} />
-                    <input
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      placeholder="Search Kumasi, Asokwa, station ID..."
-                    />
-                  </div>
-
-                  <div className="wp-filter-row">
-                    {(['ALL', 'GB/T'] as const).map((type) => (
-                      <button
-                        type="button"
-                        key={type}
-                        className={connectorFilter === type ? 'is-active' : ''}
-                        onClick={() => setConnectorFilter(type)}
-                      >
-                        {type === 'ALL' ? 'All Connectors' : type}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="wp-panel-divider" />
-
-                  <div className="wp-list-heading">
-                    <strong>Stations ({filteredStations.length})</strong>
-                    <span>Tariff in GH₵</span>
-                  </div>
-
-                  <div className="wp-station-list">
-                    {filteredStations.map((station) => (
-                      <button
-                        type="button"
-                        key={station.id}
-                        aria-pressed={selectedStation.id === station.id}
-                        className={`wp-station-item ${selectedStation.id === station.id ? 'is-selected' : ''}`}
-                        onClick={() => setSelectedStationId(station.id)}
-                      >
-                        {station.imageUrl && (
-                          <img className="wp-station-thumb" src={station.imageUrl} alt={station.name} loading="lazy" />
-                        )}
-                        <div className="wp-station-item-top">
-                          <strong>{station.name}</strong>
-                          <span className={`wp-status-chip ${station.isOnline ? 'is-good' : ''}`}>
-                            {station.isOnline ? 'Online · 1.6J' : 'Offline'}
-                          </span>
-                        </div>
-                        <span className="wp-station-address">{station.address}</span>
-                        <span className="wp-station-connectors">
-                          {station.connectors
-                            .map(
-                              (c) =>
-                                `${c.label || `Gun ${c.connectorId}`}: ${c.type} ${c.maxPowerKw}kW (${c.status})`
-                            )
-                            .join(' · ')}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="wp-map-panel">
-                  <div className="wp-map-grid">
-                    <span className="wp-map-label wp-map-label-one">ASOKWA BYPASS</span>
-                    <span className="wp-map-label wp-map-label-two">KUMASI METROPOLIS</span>
-                    {filteredStations.map((station, index) => (
-                      <button
-                        type="button"
-                        key={station.id}
-                        className={`wp-map-pin ${selectedStation.id === station.id ? 'is-selected' : ''}`}
-                        style={{ top: `${44 + index * 12}%`, left: `${52 + index * 10}%` }}
-                        onClick={() => setSelectedStationId(station.id)}
-                      >
-                        <Zap size={17} />
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="wp-map-sheet">
-                    {(selectedConnector?.imageUrl || selectedStation?.imageUrl) && (
-                      <figure className="wp-station-photo">
-                        <img
-                          src={selectedConnector?.imageUrl || selectedStation?.imageUrl}
-                          alt={selectedConnector?.imageUrl ? `${selectedStation?.name} ${selectedConnector?.label || ''}` : selectedStation?.name}
-                        />
-                        <figcaption>
-                          {selectedConnector?.imageUrl
-                            ? `${selectedConnector?.label || 'Outlet'} · ${selectedStation?.stationId}`
-                            : `${selectedStation?.stationId} · site photo`}
-                        </figcaption>
-                      </figure>
-                    )}
-                    <span className="wp-kicker">
-                      {selectedStation?.stationId || 'CL-KSI-001'} · PILE ID {selectedStation?.pileNumber || '19046744073709551615'}
-                    </span>
-                    <h3>{selectedStation?.name || 'Greenwood Event Center'}</h3>
-                    <p>{selectedStation?.address || 'Greenwood Event Center, Kumasi'}</p>
-
-                    <div className="wp-connector-selector">
-                      {(selectedStation?.connectors || []).map((c) => {
-                        const active = (selectedConnector?.connectorId ?? 1) === c.connectorId;
-                        const label = c.label || (c.connectorId === 1 ? 'Outlet A' : 'Outlet B');
-                        return (
-                          <button
-                            type="button"
-                            key={c.connectorId}
-                            aria-pressed={active}
-                            className={`wp-connector-option ${active ? 'is-active' : ''}`}
-                            onClick={() => setSelectedConnectorId(c.connectorId)}
-                          >
-                            <strong>{label} · {c.type}</strong>
-                            <span>{c.maxPowerKw} kW DC · {formatGhs(c.tariffPerKwh)}/kWh</span>
-                            <small>{c.status}</small>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="wp-map-sheet-meta">
-                      <span>{selectedStation?.distanceKm || 1.4} km away</span>
-                      <span>
-                        {selectedStation?.vendor || 'MaxPower'} {Math.max(0, ...(selectedStation?.connectors || []).map((cn) => cn.maxPowerKw))} kW
-                      </span>
-                      <span>OCPP {selectedStation?.ocppVersion || '1.6J'}</span>
-                    </div>
-
-                    <div className="wp-map-actions">
-                      <button
-                        type="button"
-                        className="wp-outline-button"
-                        onClick={() => openStationDirections(selectedStation)}
-                      >
-                        <Navigation size={15} />
-                        <span>Navigate</span>
-                      </button>
-                      {selectedConnector?.status === 'Reserved' ? (
-                        <button
-                          type="button"
-                          className="wp-outline-button"
-                          onClick={() => cancelOutletReservation(selectedStation, selectedConnector.reservationId)}
-                        >
-                          <X size={15} />
-                          <span>Release Hold</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="wp-outline-button"
-                          onClick={() => reserveOutlet(selectedStation, selectedConnector.connectorId)}
-                        >
-                          <Clock size={15} />
-                          <span>Reserve 30m</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="wp-primary-button"
-                        onClick={() => startCharging(selectedStation, selectedConnector?.connectorId || 1)}
-                      >
-                        <Zap size={15} />
-                        <span>Start {selectedConnector?.label || `Outlet ${selectedConnector?.connectorId || 1}`}</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </section>
+            <MapHomeView
+              stations={stations}
+              selectedStation={selectedStation}
+              selectedConnectorId={selectedConnector?.connectorId ?? selectedConnectorId}
+              walletBalance={wallet.availableBalance}
+              onSelectStation={(stId, firstConnId) => {
+                setSelectedStationId(stId);
+                setSelectedConnectorId(firstConnId);
+              }}
+              onSelectConnector={(cid) => setSelectedConnectorId(cid)}
+              onStartCharging={(st, cid) => startCharging(st, cid)}
+              onOpenNavigation={(st) => openStationDirections(st)}
+              onOpenTopup={() => setTopupOpen(true)}
+            />
           )}
 
           {view === 'charging' && (

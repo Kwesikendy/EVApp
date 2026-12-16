@@ -1,0 +1,441 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import {
+  Clock,
+  LocateFixed,
+  MapPin,
+  Navigation,
+  Plus,
+  Wallet,
+  Zap,
+} from 'lucide-react';
+
+interface Connector {
+  id?: number;
+  connectorId: number;
+  label?: string;
+  imageUrl?: string;
+  type: 'CCS2' | 'GB/T' | 'Type2' | 'CHAdeMO';
+  maxPowerKw: number;
+  currentPowerKw?: number;
+  status: string;
+  tariffPerKwh: number;
+}
+
+interface Station {
+  id: string;
+  stationId: string;
+  pileNumber?: string;
+  imageUrl?: string;
+  name: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+  distanceKm?: number;
+  isOnline: boolean;
+  connectors: Connector[];
+}
+
+export interface MapHomeViewProps {
+  stations: Station[];
+  selectedStation: Station;
+  selectedConnectorId: number;
+  walletBalance: number;
+  onSelectStation: (stationId: string, firstConnectorId: number) => void;
+  onSelectConnector: (connectorId: number) => void;
+  onStartCharging: (station: any, connectorId: number) => void;
+  onOpenNavigation: (station: any) => void;
+  onOpenTopup: () => void;
+}
+
+function formatDistance(meters: number) {
+  if (!Number.isFinite(meters) || meters <= 0) return '1.4 km';
+  if (meters < 1000) return `${Math.max(50, Math.round(meters / 10) * 10)} m`;
+  return `${(meters / 1000).toFixed(1)} km`;
+}
+
+function formatDuration(seconds: number) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '4 min';
+  const mins = Math.max(1, Math.round(seconds / 60));
+  if (mins < 60) return `${mins} min`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs} hr ${rem} min` : `${hrs} hr`;
+}
+
+export const MapHomeView: React.FC<MapHomeViewProps> = ({
+  stations,
+  selectedStation,
+  selectedConnectorId,
+  walletBalance,
+  onSelectStation,
+  onSelectConnector,
+  onStartCharging,
+  onOpenNavigation,
+  onOpenTopup,
+}) => {
+  const mapElRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const originMarkerRef = useRef<L.Marker | null>(null);
+  const stationMarkersRef = useRef<L.Marker[]>([]);
+  const routeCasingRef = useRef<L.Polyline | null>(null);
+  const routeLineRef = useRef<L.Polyline | null>(null);
+
+  const [origin, setOrigin] = useState<{ lat: number; lng: number } | null>(null);
+  const [gpsState, setGpsState] = useState<'locating' | 'ready' | 'denied'>('locating');
+  const [routeSummary, setRouteSummary] = useState<{
+    distanceMeters: number;
+    durationSeconds: number;
+    geometry: [number, number][];
+  } | null>(null);
+  const [routeLoading, setRouteLoading] = useState(false);
+
+  const requestGps = useCallback(() => {
+    if (!navigator.geolocation) {
+      setGpsState('denied');
+      return;
+    }
+    setGpsState('locating');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setOrigin({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        setGpsState('ready');
+      },
+      () => setGpsState('denied'),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 }
+    );
+  }, []);
+
+  useEffect(() => {
+    requestGps();
+  }, [requestGps]);
+
+  // Initialize Leaflet map centered on Greenwood Event Center
+  useEffect(() => {
+    if (!mapElRef.current || mapRef.current) return;
+    const map = L.map(mapElRef.current, {
+      center: [selectedStation.latitude, selectedStation.longitude],
+      zoom: 15,
+      zoomControl: false,
+      attributionControl: false,
+    });
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      subdomains: 'abc',
+      maxZoom: 19,
+    }).addTo(map);
+    L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+    mapRef.current = map;
+    const t1 = window.setTimeout(() => map.invalidateSize(), 100);
+    const t2 = window.setTimeout(() => map.invalidateSize(), 350);
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => map.invalidateSize()) : null;
+    if (observer && mapElRef.current) observer.observe(mapElRef.current);
+
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      observer?.disconnect();
+      map.remove();
+      mapRef.current = null;
+      originMarkerRef.current = null;
+      stationMarkersRef.current = [];
+      routeCasingRef.current = null;
+      routeLineRef.current = null;
+    };
+  }, []);
+
+  // Render station pins on map
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    stationMarkersRef.current.forEach((m) => m.remove());
+    stationMarkersRef.current = [];
+
+    stations.forEach((st, idx) => {
+      const isSelected = st.id === selectedStation.id;
+      // Slight visual offset if two stations share exact coordinates so both pins are clickable
+      const latOffset = idx === 1 ? 0.00018 : 0;
+      const lngOffset = idx === 1 ? 0.00018 : 0;
+      const icon = L.divIcon({
+        className: 'wp-home-pin-wrap',
+        html: `<div class="wp-home-pin ${isSelected ? 'is-selected' : ''}"><span>⚡</span></div>`,
+        iconSize: [38, 38],
+        iconAnchor: [19, 19],
+      });
+      const marker = L.marker([st.latitude + latOffset, st.longitude + lngOffset], {
+        icon,
+        zIndexOffset: isSelected ? 400 : 200,
+      })
+        .addTo(map)
+        .bindTooltip(st.name, { direction: 'top', offset: [0, -18] });
+      marker.on('click', () => {
+        onSelectStation(st.id, st.connectors[0]?.connectorId || 1);
+      });
+      stationMarkersRef.current.push(marker);
+    });
+  }, [stations, selectedStation.id, onSelectStation]);
+
+  // Render user GPS puck
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !origin) return;
+    const icon = L.divIcon({
+      className: 'wp-route-origin',
+      html: '<div class="wp-gps-puck"><span></span></div>',
+      iconSize: [30, 30],
+      iconAnchor: [15, 15],
+    });
+    if (!originMarkerRef.current) {
+      originMarkerRef.current = L.marker([origin.lat, origin.lng], { icon, zIndexOffset: 500 })
+        .addTo(map)
+        .bindTooltip('You are here', { direction: 'top', offset: [0, -12] });
+    } else {
+      originMarkerRef.current.setLatLng([origin.lat, origin.lng]);
+    }
+  }, [origin]);
+
+  // Automatically fetch & draw real road-snapped OSRM route from user GPS to Greenwood Event Center
+  useEffect(() => {
+    if (!origin) return;
+    const controller = new AbortController();
+    setRouteLoading(true);
+    const url =
+      `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};` +
+      `${selectedStation.longitude},${selectedStation.latitude}?overview=full&geometries=geojson`;
+
+    fetch(url, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('OSRM failed'))))
+      .then((data) => {
+        const first = data?.routes?.[0];
+        if (!first?.geometry?.coordinates?.length) return;
+        setRouteSummary({
+          distanceMeters: first.distance,
+          durationSeconds: first.duration,
+          geometry: first.geometry.coordinates,
+        });
+      })
+      .catch(() => {
+        // Keep map usable even if offline
+      })
+      .finally(() => setRouteLoading(false));
+
+    return () => controller.abort();
+  }, [origin, selectedStation.latitude, selectedStation.longitude]);
+
+  // Draw the road-snapped route line & fit bounds
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !routeSummary?.geometry?.length) return;
+    routeCasingRef.current?.remove();
+    routeLineRef.current?.remove();
+
+    const pts = routeSummary.geometry.map(([lng, lat]) => [lat, lng] as [number, number]);
+    routeCasingRef.current = L.polyline(pts, {
+      color: '#07110b',
+      weight: 9,
+      opacity: 0.72,
+      lineCap: 'round',
+      lineJoin: 'round',
+    }).addTo(map);
+    routeLineRef.current = L.polyline(pts, {
+      color: '#bdf22e',
+      weight: 5,
+      opacity: 0.96,
+      lineCap: 'round',
+      lineJoin: 'round',
+    }).addTo(map);
+
+    map.fitBounds(routeLineRef.current.getBounds(), { padding: [44, 44] });
+  }, [routeSummary]);
+
+  const activeConnector =
+    selectedStation.connectors.find((c) => c.connectorId === selectedConnectorId) ||
+    selectedStation.connectors[0];
+
+  const availableCount = selectedStation.connectors.filter((c) => c.status === 'Available').length;
+  const tariff = activeConnector?.tariffPerKwh ?? 5.0;
+  const stationPhoto =
+    selectedStation.stationId === 'CL-KSI-002'
+      ? '/stations/station2-40kw.jpg?v=3'
+      : '/stations/station-a.jpg?v=3';
+
+  const handleRecenter = () => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (routeLineRef.current) {
+      map.fitBounds(routeLineRef.current.getBounds(), { padding: [44, 44] });
+    } else {
+      map.flyTo([selectedStation.latitude, selectedStation.longitude], 15, { duration: 0.6 });
+    }
+  };
+
+  return (
+    <section className="wp-maphome" aria-label="Wilpower Station Map">
+      {/* Live Interactive Map with Greenwood Event Center & Auto-Drawn Route */}
+      <div className="wp-maphome-canvas-wrap">
+        <div className="wp-maphome-canvas" ref={mapElRef} />
+
+        <div className="wp-maphome-top-pill">
+          <span className="wp-status-dot wp-status-dot-green" />
+          {routeSummary ? (
+            <span>
+              <strong>{formatDuration(routeSummary.durationSeconds)}</strong> ·{' '}
+              {formatDistance(routeSummary.distanceMeters)} to Greenwood Hub
+            </span>
+          ) : routeLoading ? (
+            <span>Mapping route to Greenwood Event Center...</span>
+          ) : gpsState === 'denied' ? (
+            <button type="button" className="wp-maphome-gps-btn" onClick={requestGps}>
+              Tap to enable GPS route
+            </button>
+          ) : (
+            <span>Greenwood Event Center · Kumasi</span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className="wp-maphome-recenter"
+          onClick={handleRecenter}
+          aria-label="Recenter map"
+          title="Recenter route"
+        >
+          <LocateFixed size={17} />
+        </button>
+      </div>
+
+      {/* Clean Floating Station Action Card */}
+      <div className="wp-maphome-sheet">
+        {/* Station Switcher Pills */}
+        {stations.length > 1 && (
+          <div className="wp-maphome-switcher" role="tablist" aria-label="Select charging station">
+            {stations.map((st, idx) => {
+              const isSelected = st.id === selectedStation.id;
+              const maxKw = Math.max(...st.connectors.map((c) => c.maxPowerKw || 0), 40);
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  className={`wp-maphome-tab ${isSelected ? 'is-active' : ''}`}
+                  onClick={() => onSelectStation(st.id, st.connectors[0]?.connectorId || 1)}
+                >
+                  <span>Station {idx + 1}</span>
+                  <small>{maxKw} kW</small>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Header Row */}
+        <div className="wp-maphome-head">
+          <div>
+            <h2>{selectedStation.name}</h2>
+            <p>
+              <MapPin size={13} />
+              <span>{selectedStation.address}</span>
+            </p>
+          </div>
+          <span className={`wp-maphome-status ${selectedStation.isOnline ? 'is-online' : 'is-offline'}`}>
+            <i />
+            {selectedStation.isOnline ? 'Online' : 'Offline'}
+          </span>
+        </div>
+
+        {/* Clean 3-Metric Strip */}
+        <div className="wp-maphome-metrics">
+          <div className="wp-maphome-metric">
+            <strong className="is-lime">GH₵ {tariff.toFixed(2)}</strong>
+            <span>per kWh</span>
+          </div>
+          <div className="wp-maphome-metric">
+            <strong>
+              <Clock size={13} />{' '}
+              {routeSummary ? formatDuration(routeSummary.durationSeconds) : '4 min'}
+            </strong>
+            <span>{routeSummary ? formatDistance(routeSummary.distanceMeters) : `${selectedStation.distanceKm ?? 1.4} km`}</span>
+          </div>
+          <div className="wp-maphome-metric">
+            <strong>{availableCount} Ready</strong>
+            <span>{selectedStation.connectors.length > 1 ? 'Dual GB/T' : '40kW GB/T'}</span>
+          </div>
+        </div>
+
+        {/* Branded Real Station Photo */}
+        <div className="wp-maphome-photo">
+          <img src={stationPhoto} alt={selectedStation.name} loading="eager" />
+        </div>
+
+        {/* Outlet Selector (Dual-gun for Station 1, Single badge for Station 2) */}
+        {selectedStation.connectors.length > 1 ? (
+          <div className="wp-maphome-outlets">
+            {selectedStation.connectors.map((c) => {
+              const isPicked = c.connectorId === selectedConnectorId;
+              return (
+                <button
+                  key={c.connectorId}
+                  type="button"
+                  className={`wp-maphome-outlet ${isPicked ? 'is-active' : ''}`}
+                  onClick={() => onSelectConnector(c.connectorId)}
+                >
+                  <strong>{c.label || `Outlet ${c.connectorId}`}</strong>
+                  <span>{c.maxPowerKw} kW {c.type} · {c.status}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="wp-maphome-single-gun">
+            <Zap size={15} />
+            <span>
+              Single Gun · <strong>{activeConnector?.maxPowerKw ?? 40} kW {activeConnector?.type ?? 'GB/T'}</strong> ({activeConnector?.status ?? 'Available'})
+            </span>
+          </div>
+        )}
+
+        {/* Primary CTA Buttons */}
+        <div className="wp-maphome-actions">
+          <button
+            type="button"
+            className="wp-primary-button wp-maphome-cta"
+            onClick={() => onStartCharging(selectedStation, activeConnector?.connectorId ?? 1)}
+          >
+            <Zap size={17} />
+            <span>
+              Start Charging
+              {selectedStation.connectors.length > 1 && activeConnector?.label
+                ? ` · ${activeConnector.label}`
+                : ''}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="wp-outline-button wp-maphome-navbtn"
+            onClick={() => onOpenNavigation(selectedStation)}
+          >
+            <Navigation size={16} />
+            <span>Navigate</span>
+          </button>
+        </div>
+
+        {/* Quick Wallet Bar */}
+        <div className="wp-maphome-wallet-bar">
+          <div className="wp-maphome-wallet-info">
+            <Wallet size={15} />
+            <span>Wallet balance:</span>
+            <strong>GH₵ {Number(walletBalance || 0).toFixed(2)}</strong>
+          </div>
+          <button type="button" className="wp-maphome-topup-btn" onClick={onOpenTopup}>
+            <Plus size={14} /> Top up
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+};
+
+export default MapHomeView;
