@@ -15,8 +15,8 @@ import type {
 } from './src/types';
 import {
   sendOtp,
+  getActiveDatabaseMode,
   initUserStore,
-  isPostgresActive,
   verifyOtp,
   getUserProfile,
   getAllUsers,
@@ -675,7 +675,7 @@ app.get('/api/health', (_req, res) => {
     ocppVersion: 'OCPP 1.6J Edition 2 / 2.0.1',
     activeSessions: ACTIVE_SESSION ? 1 : 0,
     greenwoodStatus: STATIONS[0]?.isOnline ? 'ONLINE' : 'OFFLINE',
-    database: isPostgresActive() ? 'postgres' : 'local-json',
+    database: getActiveDatabaseMode(),
   });
 });
 

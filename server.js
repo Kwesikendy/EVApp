@@ -9,6 +9,7 @@ import fs3 from "fs";
 
 // server/auth.ts
 import { Pool } from "pg";
+import mysql from "mysql2/promise";
 import fs from "fs";
 import path from "path";
 import os from "os";
@@ -92,8 +93,42 @@ function loadUsersFromDisk() {
 }
 var pgPool = null;
 var pgReady = false;
+var mysqlPool = null;
+var mysqlReady = false;
+function cleanEnv(val) {
+  return (val || "").replace(/^["']|["']$/g, "").trim();
+}
 function getDatabaseUrl() {
-  return (process.env.DATABASE_URL || "").replace(/^["']|["']$/g, "").trim();
+  return cleanEnv(process.env.DATABASE_URL);
+}
+function ensureMysqlPool() {
+  const url = getDatabaseUrl();
+  const host = cleanEnv(process.env.MYSQL_HOST);
+  const user = cleanEnv(process.env.MYSQL_USER);
+  const password = cleanEnv(process.env.MYSQL_PASSWORD);
+  const database = cleanEnv(process.env.MYSQL_DATABASE);
+  const port = Number(cleanEnv(process.env.MYSQL_PORT) || "3306");
+  if (url && /^mysql:\/\//i.test(url)) {
+    if (!mysqlPool) {
+      mysqlPool = mysql.createPool({ uri: url, waitForConnections: true, connectionLimit: 5 });
+    }
+    return mysqlPool;
+  }
+  if (host && user && database) {
+    if (!mysqlPool) {
+      mysqlPool = mysql.createPool({
+        host,
+        port: Number.isFinite(port) ? port : 3306,
+        user,
+        password,
+        database,
+        waitForConnections: true,
+        connectionLimit: 5
+      });
+    }
+    return mysqlPool;
+  }
+  return null;
 }
 function ensurePgPool() {
   const url = getDatabaseUrl();
@@ -112,9 +147,38 @@ function ensurePgPool() {
   return pgPool;
 }
 async function initUserStore() {
+  const mPool = ensureMysqlPool();
+  if (mPool) {
+    try {
+      await mPool.query(`
+        CREATE TABLE IF NOT EXISTS wilpower_users (
+          phone_number VARCHAR(32) PRIMARY KEY,
+          data LONGTEXT NOT NULL,
+          updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        )
+      `);
+      const [rows] = await mPool.query("SELECT phone_number, data FROM wilpower_users");
+      let loaded = 0;
+      for (const row of rows) {
+        try {
+          const user = typeof row.data === "string" ? JSON.parse(row.data) : row.data;
+          if (user && user.phoneNumber) {
+            USERS_DB.set(normalizeGhanaPhoneNumber(user.phoneNumber), user);
+            loaded++;
+          }
+        } catch {
+        }
+      }
+      mysqlReady = true;
+      console.log(`[Wilpower DB] Connected to Hostinger MySQL (${loaded} driver accounts loaded).`);
+      return;
+    } catch (err) {
+      console.error("[Wilpower DB] MySQL init failed (falling back):", err?.message || err);
+    }
+  }
   const pool = ensurePgPool();
   if (!pool) {
-    console.log("[Wilpower DB] DATABASE_URL not set; using local disk store:", USERS_FILE);
+    console.log("[Wilpower DB] No cloud DB configured; using local disk store:", USERS_FILE);
     return;
   }
   try {
@@ -141,29 +205,52 @@ async function initUserStore() {
     console.error("[Wilpower DB] Postgres init failed (falling back to local disk):", err?.message || err);
   }
 }
-function isPostgresActive() {
-  return pgReady;
+function getActiveDatabaseMode() {
+  if (mysqlReady) return "mysql";
+  if (pgReady) return "postgres";
+  return "local-json";
 }
-function syncUsersToPostgres(users) {
-  if (!pgReady || !pgPool) return;
-  const pool = pgPool;
-  void (async () => {
-    for (const user of users) {
-      if (!user?.phoneNumber) continue;
-      const key = normalizeGhanaPhoneNumber(user.phoneNumber);
-      try {
-        await pool.query(
-          `INSERT INTO wilpower_users (phone_number, data, updated_at)
-           VALUES ($1, $2::jsonb, NOW())
-           ON CONFLICT (phone_number)
-           DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
-          [key, JSON.stringify(user)]
-        );
-      } catch (err) {
-        console.error("[Wilpower DB] Failed to upsert user to Postgres:", key, err?.message || err);
+function syncUsersToCloudDb(users) {
+  if (mysqlReady && mysqlPool) {
+    const pool = mysqlPool;
+    void (async () => {
+      for (const user of users) {
+        if (!user?.phoneNumber) continue;
+        const key = normalizeGhanaPhoneNumber(user.phoneNumber);
+        try {
+          await pool.query(
+            `INSERT INTO wilpower_users (phone_number, data)
+             VALUES (?, ?)
+             ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = CURRENT_TIMESTAMP`,
+            [key, JSON.stringify(user)]
+          );
+        } catch (err) {
+          console.error("[Wilpower DB] Failed to upsert user to MySQL:", key, err?.message || err);
+        }
       }
-    }
-  })();
+    })();
+    return;
+  }
+  if (pgReady && pgPool) {
+    const pool = pgPool;
+    void (async () => {
+      for (const user of users) {
+        if (!user?.phoneNumber) continue;
+        const key = normalizeGhanaPhoneNumber(user.phoneNumber);
+        try {
+          await pool.query(
+            `INSERT INTO wilpower_users (phone_number, data, updated_at)
+             VALUES ($1, $2::jsonb, NOW())
+             ON CONFLICT (phone_number)
+             DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+            [key, JSON.stringify(user)]
+          );
+        } catch (err) {
+          console.error("[Wilpower DB] Failed to upsert user to Postgres:", key, err?.message || err);
+        }
+      }
+    })();
+  }
 }
 function saveUsersToDisk() {
   const list = Array.from(USERS_DB.values());
@@ -175,7 +262,7 @@ function saveUsersToDisk() {
   } catch (err) {
     console.error("[XCharge DB] Failed to persist users to disk:", err);
   }
-  syncUsersToPostgres(list);
+  syncUsersToCloudDb(list);
 }
 var USERS_DB = loadUsersFromDisk();
 function normalizeGhanaPhoneNumber(rawPhone) {
@@ -832,16 +919,16 @@ function isProduction() {
 function sessionSecret() {
   return process.env.WILPOWER_ADMIN_SESSION_SECRET || process.env.OTP_SECRET || "wilpower-local-admin-session-secret-change-me";
 }
-function cleanEnv(value, fallback) {
+function cleanEnv2(value, fallback) {
   const cleaned = (value || "").replace(/^["']|["']$/g, "").trim();
   return cleaned || fallback;
 }
 function configuredCredentials() {
   return {
-    email: cleanEnv(process.env.WILPOWER_ADMIN_EMAIL, DEFAULT_ADMIN_EMAIL).toLowerCase(),
-    password: cleanEnv(process.env.WILPOWER_ADMIN_PASSWORD, DEFAULT_ADMIN_PASSWORD),
-    displayName: cleanEnv(process.env.WILPOWER_ADMIN_NAME, "Wilpower Administrator"),
-    role: cleanEnv(process.env.WILPOWER_ADMIN_ROLE, "super_admin")
+    email: cleanEnv2(process.env.WILPOWER_ADMIN_EMAIL, DEFAULT_ADMIN_EMAIL).toLowerCase(),
+    password: cleanEnv2(process.env.WILPOWER_ADMIN_PASSWORD, DEFAULT_ADMIN_PASSWORD),
+    displayName: cleanEnv2(process.env.WILPOWER_ADMIN_NAME, "Wilpower Administrator"),
+    role: cleanEnv2(process.env.WILPOWER_ADMIN_ROLE, "super_admin")
   };
 }
 function readPasswordOverride() {
@@ -2919,7 +3006,7 @@ app.get("/api/health", (_req, res) => {
     ocppVersion: "OCPP 1.6J Edition 2 / 2.0.1",
     activeSessions: ACTIVE_SESSION ? 1 : 0,
     greenwoodStatus: STATIONS[0]?.isOnline ? "ONLINE" : "OFFLINE",
-    database: isPostgresActive() ? "postgres" : "local-json"
+    database: getActiveDatabaseMode()
   });
 });
 app.get("/api/admin/auth/config", (_req, res) => {

@@ -1,4 +1,5 @@
 import { Pool } from 'pg';
+import mysql from 'mysql2/promise';
 
 /**
  * Authentication and SMS OTP Engine with Moolre Gateway Integration
@@ -157,9 +158,46 @@ function loadUsersFromDisk(): Map<string, UserProfile> {
 
 let pgPool: Pool | null = null;
 let pgReady = false;
+let mysqlPool: mysql.Pool | null = null;
+let mysqlReady = false;
+
+function cleanEnv(val?: string): string {
+  return (val || '').replace(/^["']|["']$/g, '').trim();
+}
 
 function getDatabaseUrl(): string {
-  return (process.env.DATABASE_URL || '').replace(/^["']|["']$/g, '').trim();
+  return cleanEnv(process.env.DATABASE_URL);
+}
+
+function ensureMysqlPool(): mysql.Pool | null {
+  const url = getDatabaseUrl();
+  const host = cleanEnv(process.env.MYSQL_HOST);
+  const user = cleanEnv(process.env.MYSQL_USER);
+  const password = cleanEnv(process.env.MYSQL_PASSWORD);
+  const database = cleanEnv(process.env.MYSQL_DATABASE);
+  const port = Number(cleanEnv(process.env.MYSQL_PORT) || '3306');
+
+  if (url && /^mysql:\/\//i.test(url)) {
+    if (!mysqlPool) {
+      mysqlPool = mysql.createPool({ uri: url, waitForConnections: true, connectionLimit: 5 });
+    }
+    return mysqlPool;
+  }
+  if (host && user && database) {
+    if (!mysqlPool) {
+      mysqlPool = mysql.createPool({
+        host,
+        port: Number.isFinite(port) ? port : 3306,
+        user,
+        password,
+        database,
+        waitForConnections: true,
+        connectionLimit: 5,
+      });
+    }
+    return mysqlPool;
+  }
+  return null;
 }
 
 function ensurePgPool(): Pool | null {
@@ -180,13 +218,46 @@ function ensurePgPool(): Pool | null {
 }
 
 /**
- * Initialize external Postgres persistence (Supabase / Render Postgres) if DATABASE_URL is set.
+ * Initialize external database persistence (Hostinger MySQL or Supabase/Render Postgres).
  * Hydrates USERS_DB on server startup so accounts, vehicles, and GH₵ wallets survive redeploys.
  */
 export async function initUserStore(): Promise<void> {
+  // 1. Try Hostinger MySQL (MYSQL_HOST/USER/PASSWORD/DATABASE or DATABASE_URL=mysql://...)
+  const mPool = ensureMysqlPool();
+  if (mPool) {
+    try {
+      await mPool.query(`
+        CREATE TABLE IF NOT EXISTS wilpower_users (
+          phone_number VARCHAR(32) PRIMARY KEY,
+          data LONGTEXT NOT NULL,
+          updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        )
+      `);
+      const [rows] = await mPool.query<any[]>('SELECT phone_number, data FROM wilpower_users');
+      let loaded = 0;
+      for (const row of rows) {
+        try {
+          const user = (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) as UserProfile;
+          if (user && user.phoneNumber) {
+            USERS_DB.set(normalizeGhanaPhoneNumber(user.phoneNumber), user);
+            loaded++;
+          }
+        } catch {
+          // skip malformed row
+        }
+      }
+      mysqlReady = true;
+      console.log(`[Wilpower DB] Connected to Hostinger MySQL (${loaded} driver accounts loaded).`);
+      return;
+    } catch (err: any) {
+      console.error('[Wilpower DB] MySQL init failed (falling back):', err?.message || err);
+    }
+  }
+
+  // 2. Try Postgres (DATABASE_URL=postgresql://...)
   const pool = ensurePgPool();
   if (!pool) {
-    console.log('[Wilpower DB] DATABASE_URL not set; using local disk store:', USERS_FILE);
+    console.log('[Wilpower DB] No cloud DB configured; using local disk store:', USERS_FILE);
     return;
   }
   try {
@@ -214,30 +285,58 @@ export async function initUserStore(): Promise<void> {
   }
 }
 
+export function getActiveDatabaseMode(): 'mysql' | 'postgres' | 'local-json' {
+  if (mysqlReady) return 'mysql';
+  if (pgReady) return 'postgres';
+  return 'local-json';
+}
+
 export function isPostgresActive(): boolean {
   return pgReady;
 }
 
-function syncUsersToPostgres(users: UserProfile[]): void {
-  if (!pgReady || !pgPool) return;
-  const pool = pgPool;
-  void (async () => {
-    for (const user of users) {
-      if (!user?.phoneNumber) continue;
-      const key = normalizeGhanaPhoneNumber(user.phoneNumber);
-      try {
-        await pool.query(
-          `INSERT INTO wilpower_users (phone_number, data, updated_at)
-           VALUES ($1, $2::jsonb, NOW())
-           ON CONFLICT (phone_number)
-           DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
-          [key, JSON.stringify(user)]
-        );
-      } catch (err: any) {
-        console.error('[Wilpower DB] Failed to upsert user to Postgres:', key, err?.message || err);
+function syncUsersToCloudDb(users: UserProfile[]): void {
+  if (mysqlReady && mysqlPool) {
+    const pool = mysqlPool;
+    void (async () => {
+      for (const user of users) {
+        if (!user?.phoneNumber) continue;
+        const key = normalizeGhanaPhoneNumber(user.phoneNumber);
+        try {
+          await pool.query(
+            `INSERT INTO wilpower_users (phone_number, data)
+             VALUES (?, ?)
+             ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = CURRENT_TIMESTAMP`,
+            [key, JSON.stringify(user)]
+          );
+        } catch (err: any) {
+          console.error('[Wilpower DB] Failed to upsert user to MySQL:', key, err?.message || err);
+        }
       }
-    }
-  })();
+    })();
+    return;
+  }
+
+  if (pgReady && pgPool) {
+    const pool = pgPool;
+    void (async () => {
+      for (const user of users) {
+        if (!user?.phoneNumber) continue;
+        const key = normalizeGhanaPhoneNumber(user.phoneNumber);
+        try {
+          await pool.query(
+            `INSERT INTO wilpower_users (phone_number, data, updated_at)
+             VALUES ($1, $2::jsonb, NOW())
+             ON CONFLICT (phone_number)
+             DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+            [key, JSON.stringify(user)]
+          );
+        } catch (err: any) {
+          console.error('[Wilpower DB] Failed to upsert user to Postgres:', key, err?.message || err);
+        }
+      }
+    })();
+  }
 }
 
 export function saveUsersToDisk(): void {
@@ -250,7 +349,7 @@ export function saveUsersToDisk(): void {
   } catch (err) {
     console.error('[XCharge DB] Failed to persist users to disk:', err);
   }
-  syncUsersToPostgres(list);
+  syncUsersToCloudDb(list);
 }
 
 // User persistent database loaded from disk
