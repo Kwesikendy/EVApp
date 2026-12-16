@@ -266,30 +266,10 @@ export function NavigationView({ station, onClose }: NavigationViewProps) {
       attributionControl: false,
     });
 
-    const getTileUrl = () => {
-      const theme = document.documentElement.getAttribute('data-wp-theme');
-      if (theme === 'mint' || theme === 'light') {
-        return 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
-      }
-      return 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
-    };
-
-    const mountTiles = () => {
-      tileLayerRef.current?.remove();
-      tileLayerRef.current = L.tileLayer(getTileUrl(), {
-        subdomains: 'abcd',
-        maxZoom: 20,
-      }).addTo(map);
-    };
-
-    mountTiles();
+    tileLayerRef.current = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+    }).addTo(map);
     L.control.zoom({ position: 'bottomright' }).addTo(map);
-
-    const themeObserver = new MutationObserver(() => mountTiles());
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-wp-theme'],
-    });
 
     map.on('dragstart', () => {
       setIsFollowing(false);
@@ -317,7 +297,6 @@ export function NavigationView({ station, onClose }: NavigationViewProps) {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
       observer?.disconnect();
-      themeObserver.disconnect();
       map.remove();
       mapRef.current = null;
       tileLayerRef.current = null;

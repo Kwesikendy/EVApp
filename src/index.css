@@ -2757,10 +2757,10 @@ html[data-wp-theme='light'] .wp-maphome-topup-btn {
 .wp-navigation-map .leaflet-container {
   background: #07110b !important;
 }
-/* Subtle Wilpower deep-forest emerald tint on dark Carto tiles in Night Drive */
+/* Wilpower deep-forest emerald dark map in Night Drive (100% keyless OSM tiles) */
 .wp-maphome-canvas .leaflet-tile-pane,
 .wp-navigation-map .leaflet-tile-pane {
-  filter: sepia(0.28) hue-rotate(84deg) saturate(1.35) brightness(0.92) contrast(1.08);
+  filter: invert(1) hue-rotate(180deg) sepia(0.32) hue-rotate(78deg) saturate(1.15) brightness(0.86) contrast(1.12);
 }
 /* Clean Bolt-style minimalist silver-mint look in Mint & Paper Light themes */
 html[data-wp-theme='mint'] .wp-maphome-canvas .leaflet-container,
@@ -2773,7 +2773,7 @@ html[data-wp-theme='mint'] .wp-maphome-canvas .leaflet-tile-pane,
 html[data-wp-theme='light'] .wp-maphome-canvas .leaflet-tile-pane,
 html[data-wp-theme='mint'] .wp-navigation-map .leaflet-tile-pane,
 html[data-wp-theme='light'] .wp-navigation-map .leaflet-tile-pane {
-  filter: sepia(0.08) hue-rotate(72deg) saturate(1.1) brightness(1.01) contrast(1.03);
+  filter: grayscale(0.48) sepia(0.1) hue-rotate(72deg) brightness(1.03) contrast(0.96);
 }
 /* Glowing Wilpower lime road route */
 .wp-maphome-canvas .leaflet-overlay-pane svg path,
