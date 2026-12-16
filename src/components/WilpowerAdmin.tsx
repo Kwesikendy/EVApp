@@ -114,6 +114,9 @@ export function WilpowerAdmin() {
   const [customerSearch, setCustomerSearch] = useState('');
   const [selectedCustomerPhone, setSelectedCustomerPhone] = useState<string | null>(null);
   const [customerTariffInput, setCustomerTariffInput] = useState('');
+  const [creditAmountInput, setCreditAmountInput] = useState('');
+  const [creditRefInput, setCreditRefInput] = useState('');
+  const [creditBusy, setCreditBusy] = useState(false);
   const [stationTariffDrafts, setStationTariffDrafts] = useState<Record<string, string>>({});
   const [tariffBusy, setTariffBusy] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -332,6 +335,40 @@ export function WilpowerAdmin() {
       setNotice('Network error updating customer rate.');
     } finally {
       setTariffBusy(false);
+    }
+  }
+
+  async function creditCustomerWallet(phone: string) {
+    const parsed = parseFloat(creditAmountInput);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setNotice('Enter a valid Ghana Cedi (GH₵) credit amount (e.g. 20.00).');
+      return;
+    }
+    setCreditBusy(true);
+    try {
+      const res = await fetch(`/api/admin/customers/${encodeURIComponent(phone)}/credit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          amount: parsed,
+          reference: creditRefInput.trim() || undefined,
+          note: creditRefInput.trim() ? `Payment recovery (${creditRefInput.trim()})` : 'Admin wallet credit',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice(data.error || 'Could not credit customer wallet.');
+        return;
+      }
+      setCreditAmountInput('');
+      setCreditRefInput('');
+      setNotice(data.message || `Credited ${formatGhs(parsed)} to ${phone}.`);
+      await refreshOperations();
+    } catch {
+      setNotice('Network error crediting customer wallet.');
+    } finally {
+      setCreditBusy(false);
     }
   }
 
@@ -990,6 +1027,40 @@ export function WilpowerAdmin() {
                             }}
                           >
                             <span>Reset to Default</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="wa-rate-box">
+                        <div className="wa-rate-header">
+                          <strong>Wallet Credit &amp; Payment Recovery</strong>
+                          <span>Credit GH₵ to {selectedCustomer.displayName}&apos;s wallet (saved permanently to MySQL with an official receipt).</span>
+                        </div>
+                        <div className="wa-rate-controls">
+                          <input
+                            type="number"
+                            step="0.50"
+                            min="0.50"
+                            placeholder="GH₵ e.g. 20.00"
+                            value={creditAmountInput}
+                            onChange={(e) => setCreditAmountInput(e.target.value)}
+                            className="wa-input"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Paystack ref / note (optional)"
+                            value={creditRefInput}
+                            onChange={(e) => setCreditRefInput(e.target.value)}
+                            className="wa-input"
+                            style={{ flex: 1, minWidth: 160 }}
+                          />
+                          <button
+                            type="button"
+                            className="wa-btn-primary"
+                            disabled={creditBusy}
+                            onClick={() => creditCustomerWallet(selectedCustomer.phoneNumber)}
+                          >
+                            <span>{creditBusy ? 'Crediting...' : 'Credit Wallet'}</span>
                           </button>
                         </div>
                       </div>

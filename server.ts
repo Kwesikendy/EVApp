@@ -806,6 +806,28 @@ app.get('/api/admin/customers', requireAdmin, (_req, res) => {
   res.json(customers);
 });
 
+app.post('/api/admin/customers/:phone/credit', requireAdminRole('super_admin', 'network_operator', 'finance_manager'), (req, res) => {
+  const rawPhone = decodeURIComponent(req.params.phone || '');
+  const amount = Number(req.body?.amount);
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 50000) {
+    return res.status(400).json({ error: 'Enter a valid Ghana Cedi amount between GH₵ 0.01 and GH₵ 50,000.' });
+  }
+  const reference =
+    typeof req.body?.reference === 'string' && req.body.reference.trim()
+      ? req.body.reference.trim().slice(0, 120)
+      : `ADMIN-CREDIT-${Date.now().toString(36).toUpperCase()}`;
+  const note =
+    typeof req.body?.note === 'string' && req.body.note.trim()
+      ? req.body.note.trim().slice(0, 180)
+      : `Admin wallet recovery / credit (${reference})`;
+  const updated = creditUserWallet(rawPhone, Number(amount.toFixed(2)), note, reference, 'MOMO');
+  return res.json({
+    success: true,
+    user: updated,
+    message: `Credited GH₵ ${amount.toFixed(2)} to ${updated.displayName || updated.phoneNumber}.`,
+  });
+});
+
 app.put('/api/admin/customers/:phone/tariff', requireAdminRole('super_admin', 'network_operator'), (req, res) => {
   const phone = decodeURIComponent(req.params.phone || '');
   const rawRate = req.body?.customTariffPerKwh;
