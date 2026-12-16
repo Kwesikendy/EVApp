@@ -77,6 +77,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
 }) => {
   const mapElRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
   const originMarkerRef = useRef<L.Marker | null>(null);
   const stationMarkersRef = useRef<L.Marker[]>([]);
   const routeCasingRef = useRef<L.Polyline | null>(null);
@@ -111,7 +112,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
     requestGps();
   }, [requestGps]);
 
-  // Initialize Leaflet map centered on Greenwood Event Center
+  // Initialize Leaflet map centered on Greenwood Event Center with Bolt-style Wilpower branded tiles
   useEffect(() => {
     if (!mapElRef.current || mapRef.current) return;
     const map = L.map(mapElRef.current, {
@@ -120,11 +121,31 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
       zoomControl: false,
       attributionControl: false,
     });
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      subdomains: 'abc',
-      maxZoom: 19,
-    }).addTo(map);
+
+    const getTileUrl = () => {
+      const theme = document.documentElement.getAttribute('data-wp-theme');
+      if (theme === 'mint' || theme === 'light') {
+        return 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
+      }
+      return 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+    };
+
+    const mountTiles = () => {
+      tileLayerRef.current?.remove();
+      tileLayerRef.current = L.tileLayer(getTileUrl(), {
+        subdomains: 'abcd',
+        maxZoom: 20,
+      }).addTo(map);
+    };
+
+    mountTiles();
     L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+    const themeObserver = new MutationObserver(() => mountTiles());
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-wp-theme'],
+    });
 
     mapRef.current = map;
     const t1 = window.setTimeout(() => map.invalidateSize(), 100);
@@ -137,8 +158,10 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
       window.clearTimeout(t1);
       window.clearTimeout(t2);
       observer?.disconnect();
+      themeObserver.disconnect();
       map.remove();
       mapRef.current = null;
+      tileLayerRef.current = null;
       originMarkerRef.current = null;
       stationMarkersRef.current = [];
       routeCasingRef.current = null;

@@ -154,6 +154,7 @@ function ManeuverIcon({ step, size = 22 }: { step?: RouteStep; size?: number }) 
 export function NavigationView({ station, onClose }: NavigationViewProps) {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
   const originMarkerRef = useRef<L.Marker | null>(null);
   const routeCasingRef = useRef<L.Polyline | null>(null);
   const routeLayerRef = useRef<L.Polyline | null>(null);
@@ -255,7 +256,7 @@ export function NavigationView({ station, onClose }: NavigationViewProps) {
     };
   }, [startLocationWatch]);
 
-  // Initialize Leaflet map
+  // Initialize Leaflet map with Bolt-style Wilpower branded tiles
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
     const map = L.map(mapContainerRef.current, {
@@ -264,12 +265,31 @@ export function NavigationView({ station, onClose }: NavigationViewProps) {
       zoomControl: false,
       attributionControl: false,
     });
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      subdomains: 'abc',
-      maxZoom: 19,
-      attribution: '&copy; OpenStreetMap contributors',
-    }).addTo(map);
+
+    const getTileUrl = () => {
+      const theme = document.documentElement.getAttribute('data-wp-theme');
+      if (theme === 'mint' || theme === 'light') {
+        return 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
+      }
+      return 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+    };
+
+    const mountTiles = () => {
+      tileLayerRef.current?.remove();
+      tileLayerRef.current = L.tileLayer(getTileUrl(), {
+        subdomains: 'abcd',
+        maxZoom: 20,
+      }).addTo(map);
+    };
+
+    mountTiles();
     L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+    const themeObserver = new MutationObserver(() => mountTiles());
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-wp-theme'],
+    });
 
     map.on('dragstart', () => {
       setIsFollowing(false);
@@ -297,8 +317,10 @@ export function NavigationView({ station, onClose }: NavigationViewProps) {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
       observer?.disconnect();
+      themeObserver.disconnect();
       map.remove();
       mapRef.current = null;
+      tileLayerRef.current = null;
       originMarkerRef.current = null;
       routeCasingRef.current = null;
       routeLayerRef.current = null;
