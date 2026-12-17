@@ -3114,3 +3114,169 @@ html[data-wp-theme='light'] .wp-maphome-pick-rate {
     grid-template-columns: 1fr;
   }
 }
+
+/* Charging Tab: Dual-Station Overview & Active-In-Use Indicator */
+.wp-maphome-outlet:disabled,
+.wp-charge-outlet-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  filter: grayscale(0.4);
+}
+.wp-charge-station-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.wp-charge-station-pill {
+  padding: 13px 15px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(16, 28, 19, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.wp-charge-station-pill.is-using {
+  border-color: rgba(189, 242, 46, 0.65);
+  background: rgba(189, 242, 46, 0.08);
+}
+.wp-charge-station-pill-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wp-charge-station-pill-top strong {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--wp-white);
+}
+.wp-charge-station-pill small {
+  font-size: 12px;
+  color: var(--wp-muted);
+}
+
+.wp-charge-stations-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.wp-charge-station-card {
+  border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(15, 28, 19, 0.72);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.wp-charge-station-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.wp-charge-station-head h2 {
+  margin: 4px 0 0;
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--wp-white);
+}
+.wp-charge-station-photo {
+  width: 100%;
+  height: 200px;
+  border-radius: 15px;
+  overflow: hidden;
+  background: #0a140d;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.wp-charge-station-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.wp-charge-station-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.26);
+  font-size: 12.5px;
+  color: var(--wp-muted);
+}
+.wp-charge-station-meta strong {
+  color: var(--wp-white);
+}
+.wp-charge-station-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wp-charge-outlet-btn {
+  width: 100%;
+  justify-content: center;
+}
+.wp-charge-offline-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  background: rgba(245, 158, 11, 0.08);
+  color: #fbbf24;
+}
+.wp-charge-offline-box strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 800;
+}
+.wp-charge-offline-box span {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--wp-muted);
+}
+
+html[data-wp-theme='mint'] .wp-charge-station-pill,
+html[data-wp-theme='light'] .wp-charge-station-pill,
+html[data-wp-theme='mint'] .wp-charge-station-card,
+html[data-wp-theme='light'] .wp-charge-station-card {
+  background: #ffffff;
+  border-color: rgba(14, 33, 21, 0.1);
+}
+html[data-wp-theme='mint'] .wp-charge-station-pill-top strong,
+html[data-wp-theme='light'] .wp-charge-station-pill-top strong,
+html[data-wp-theme='mint'] .wp-charge-station-head h2,
+html[data-wp-theme='light'] .wp-charge-station-head h2,
+html[data-wp-theme='mint'] .wp-charge-station-meta strong,
+html[data-wp-theme='light'] .wp-charge-station-meta strong {
+  color: #0e2115;
+}
+html[data-wp-theme='mint'] .wp-charge-station-meta,
+html[data-wp-theme='light'] .wp-charge-station-meta {
+  background: #f3f7f4;
+}
+html[data-wp-theme='mint'] .wp-charge-station-photo,
+html[data-wp-theme='light'] .wp-charge-station-photo {
+  background: #eef4ef;
+}
+html[data-wp-theme='mint'] .wp-charge-offline-box,
+html[data-wp-theme='light'] .wp-charge-offline-box {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.1);
+}
+
+@media (max-width: 760px) {
+  .wp-charge-station-strip,
+  .wp-charge-stations-grid {
+    grid-template-columns: 1fr;
+  }
+}

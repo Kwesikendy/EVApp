@@ -728,7 +728,9 @@ app.post('/api/admin/auth/logout', (_req, res) => {
 
 app.get('/api/admin/overview', requireAdmin, (req, res) => {
   const connectors = STATIONS.flatMap((station) => station.connectors);
-  const availableConnectors = connectors.filter((connector) => connector.status === 'Available').length;
+  const availableConnectors = STATIONS.filter((station) => station.isOnline)
+    .flatMap((station) => station.connectors)
+    .filter((connector) => connector.status === 'Available').length;
   const activeSessions = ACTIVE_SESSION ? 1 : 0;
   const sessionCost = ACTIVE_SESSION?.accruedCost || 0;
   res.json({
@@ -930,7 +932,19 @@ app.get('/api/stations', (req, res) => {
     results.sort((a, b) => (a.distanceKm || 0) - (b.distanceKm || 0));
   }
 
-  res.json(results);
+  const normalizeStationAvailability = (st: (typeof STATIONS)[number]) =>
+    st.isOnline
+      ? st
+      : {
+          ...st,
+          connectors: st.connectors.map((c) => ({
+            ...c,
+            status: 'Unavailable' as const,
+            currentPowerKw: 0,
+          })),
+        };
+
+  res.json(results.map(normalizeStationAvailability));
 });
 
 // Get single station
@@ -945,7 +959,18 @@ app.get('/api/stations/:id', (req, res) => {
     res.status(404).json({ error: 'Station not found' });
     return;
   }
-  res.json(station);
+  res.json(
+    station.isOnline
+      ? station
+      : {
+          ...station,
+          connectors: station.connectors.map((c) => ({
+            ...c,
+            status: 'Unavailable' as const,
+            currentPowerKw: 0,
+          })),
+        }
+  );
 });
 
 // Admin: Create new charging station
@@ -1416,6 +1441,13 @@ app.post(['/api/ocpp/remote-start', '/api/charge/start'], (req, res) => {
   ) || STATIONS[0];
   if (!station) {
     res.status(404).json({ error: 'Station not found' });
+    return;
+  }
+
+  if (!station.isOnline) {
+    res.status(409).json({
+      error: `${station.name} (${station.stationId}) is currently offline and unavailable for charging.`,
+    });
     return;
   }
 

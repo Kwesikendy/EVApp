@@ -1569,160 +1569,256 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
             />
           )}
 
-          {view === 'charging' && (
+          {view === 'charging' && (() => {
+            const activeStationObj = activeSession
+              ? stations.find(
+                  (s) => s.stationId === activeSession.stationId || s.id === activeSession.stationId
+                ) || selectedStation
+              : null;
+            return (
             <section className="wp-page">
               <div className="wp-page-header">
                 <div>
                   <span className="wp-kicker">LIVE OCPP 1.6 EDITION 2 TELEMETRY</span>
-                  <h1>{activeSession ? 'Charging in progress.' : 'No active session.'}</h1>
+                  <h1>{activeSession ? 'Charging in progress.' : 'Charging stations.'}</h1>
                   <p>
                     {activeSession
-                      ? `Streaming real-time MaxPower VCP160 MeterValues from ${activeSession.stationId} (${activeSession.connectorLabel || `Outlet ${activeSession.connectorId}`}).`
-                      : 'Select Outlet A (GB/T) or Outlet B (GB/T) on Greenwood Event Center to initiate a 160 kW DC fast charge.'}
+                      ? `Active session on ${activeStationObj?.name || activeSession.stationId} (${activeSession.connectorLabel || `Outlet ${activeSession.connectorId}`}).`
+                      : 'View both Greenwood Event Center stations, live availability, and choose which charger to use.'}
                   </p>
                 </div>
               </div>
 
               {activeSession ? (
-                <div className="wp-charging-grid">
-                  <div className="wp-charge-card">
-                    <div className="wp-charge-card-top">
-                      <div>
-                        <span className="wp-kicker">
-                          {activeSession.stationId} · {activeSession.connectorLabel || `OUTLET ${activeSession.connectorId}`} ({activeSession.connectorType || 'GB/T'})
+                <>
+                  {/* 2-Station Strip showing both stations and which one is currently in use */}
+                  <div className="wp-charge-station-strip">
+                    {stations.map((st, idx) => {
+                      const isInUse =
+                        st.stationId === activeSession.stationId || st.id === activeSession.stationId;
+                      const maxKw = Math.max(...st.connectors.map((c) => c.maxPowerKw || 0), 40);
+                      return (
+                        <div
+                          key={st.id}
+                          className={`wp-charge-station-pill ${isInUse ? 'is-using' : ''}`}
+                        >
+                          <div className="wp-charge-station-pill-top">
+                            <strong>Station {idx + 1} · {maxKw} kW</strong>
+                            {isInUse ? (
+                              <span className="wp-live-badge">
+                                <span className="wp-status-dot" />
+                                IN USE · {activeSession.connectorLabel || `Outlet ${activeSession.connectorId}`}
+                              </span>
+                            ) : (
+                              <span className={`wp-maphome-status ${st.isOnline ? 'is-online' : 'is-offline'}`}>
+                                <i />
+                                {st.isOnline ? 'Online' : 'Offline'}
+                              </span>
+                            )}
+                          </div>
+                          <small>
+                            {st.name} ({st.stationId}) · {st.connectors.length > 1 ? 'Dual GB/T' : 'Single GB/T'}
+                          </small>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="wp-charging-grid">
+                    <div className="wp-charge-card">
+                      <div className="wp-charge-card-top">
+                        <div>
+                          <span className="wp-kicker">
+                            {activeSession.stationId} · {activeSession.connectorLabel || `OUTLET ${activeSession.connectorId}`} ({activeSession.connectorType || 'GB/T'})
+                          </span>
+                          <h2>{activeStationObj?.name || selectedStation.name}</h2>
+                        </div>
+                        <span className="wp-live-badge">
+                          <span className="wp-status-dot" />
+                          TX #{activeSession.transactionId || 98421}
                         </span>
-                        <h2>{selectedStation.name}</h2>
                       </div>
-                      <span className="wp-live-badge">
-                        <span className="wp-status-dot" />
-                        TX #{activeSession.transactionId || 98421}
-                      </span>
-                    </div>
 
-                    <div
-                      className="wp-charge-ring"
-                      style={{
-                        background: `conic-gradient(var(--wp-lime) ${Math.min(100, activeSession.currentSocPercent)}%, rgba(255,255,255,0.08) 0)`,
-                      }}
-                    >
-                      <div>
-                        <strong>{Math.round(activeSession.currentSocPercent)}%</strong>
-                        <span>Target {activeSession.targetSocPercent}% SoC</span>
-                      </div>
-                    </div>
-
-                    <div className="wp-charge-stats">
-                      <div>
-                        <strong>{activeSession.currentPowerKw.toFixed(1)} kW</strong>
-                        <span>Active Power</span>
-                      </div>
-                      <div>
-                        <strong>{activeSession.kwhDelivered.toFixed(2)} kWh</strong>
-                        <span>Charge Capacity</span>
-                      </div>
-                      <div>
-                        <strong>{formatGhs(activeSession.accruedCost)}</strong>
-                        <span>Consumption</span>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                      <button type="button" className="wp-danger-button" onClick={stopCharging}>
-                        <Square size={15} />
-                        <span>Stop & Settle</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="wp-outline-button"
-                        onClick={() => unlockOutletConnector(activeSession.stationId, activeSession.connectorId)}
+                      <div
+                        className="wp-charge-ring"
+                        style={{
+                          background: `conic-gradient(var(--wp-lime) ${Math.min(100, activeSession.currentSocPercent)}%, rgba(255,255,255,0.08) 0)`,
+                        }}
                       >
-                        <Unlock size={15} />
-                        <span>Unlock Cable</span>
-                      </button>
-                    </div>
-                  </div>
+                        <div>
+                          <strong>{Math.round(activeSession.currentSocPercent)}%</strong>
+                          <span>Target {activeSession.targetSocPercent}% SoC</span>
+                        </div>
+                      </div>
 
-                  <div className="wp-detail-card">
-                    <h2>MaxPower VCP160 HMI & Escrow Readout</h2>
-                    <div className="wp-detail-row">
-                      <span>Charging voltage</span>
-                      <strong>{activeSession.voltageV.toFixed(1)} V</strong>
+                      <div className="wp-charge-stats">
+                        <div>
+                          <strong>{activeSession.currentPowerKw.toFixed(1)} kW</strong>
+                          <span>Active Power</span>
+                        </div>
+                        <div>
+                          <strong>{activeSession.kwhDelivered.toFixed(2)} kWh</strong>
+                          <span>Charge Capacity</span>
+                        </div>
+                        <div>
+                          <strong>{formatGhs(activeSession.accruedCost)}</strong>
+                          <span>Consumption</span>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                        <button type="button" className="wp-danger-button" onClick={stopCharging}>
+                          <Square size={15} />
+                          <span>Stop & Settle</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="wp-outline-button"
+                          onClick={() => unlockOutletConnector(activeSession.stationId, activeSession.connectorId)}
+                        >
+                          <Unlock size={15} />
+                          <span>Unlock Cable</span>
+                        </button>
+                      </div>
                     </div>
-                    <div className="wp-detail-row">
-                      <span>Charging current</span>
-                      <strong>{activeSession.currentA.toFixed(1)} A</strong>
-                    </div>
-                    <div className="wp-detail-row">
-                      <span>Charge capacity (Energy.Active.Import)</span>
-                      <strong>{activeSession.kwhDelivered.toFixed(2)} kWh ({activeSession.meterStopWh || 142550} Wh)</strong>
-                    </div>
-                    <div className="wp-detail-row">
-                      <span>Charging time / Remaining time</span>
-                      <strong>{formatDuration(activeSession.elapsedSeconds)} / {activeSession.remainingMinutes ?? 22} min</strong>
-                    </div>
-                    <div className="wp-detail-row">
-                      <span>Amount of consumption</span>
-                      <strong>{formatGhs(activeSession.accruedCost)}</strong>
-                    </div>
-                    <div className="wp-detail-row">
-                      <span>Card / Wallet balance</span>
-                      <strong>{formatGhs(activeSession.cardBalanceGhs ?? wallet.availableBalance)}</strong>
-                    </div>
-                    <div className="wp-detail-row">
-                      <span>Current electricity price</span>
-                      <strong>{formatGhs(activeSession.tariffPerKwh || 5.00)} / kWh</strong>
-                    </div>
-                    <div className="wp-detail-row">
-                      <span>Pre-authorization escrow hold</span>
-                      <strong>{formatGhs(activeSession.preauthHoldAmount)}</strong>
-                    </div>
-                    <div className="wp-detail-row">
-                      <span>Estimated wallet refund</span>
-                      <strong>{formatGhs(Math.max(0, activeSession.preauthHoldAmount - activeSession.accruedCost))}</strong>
-                    </div>
-                    <div className="wp-detail-row">
-                      <span>Pile / Stake ID & Temperature</span>
-                      <strong>{selectedStation?.pileNumber || '19046744073709551615'} · {(activeSession?.temperatureC || 34.8).toFixed(1)} °C</strong>
-                    </div>
-                    <div className="wp-notice">
-                      <ShieldCheck size={17} />
-                      <span>
-                        OCPP 1.6J MeterValues.req sampled every 3 seconds. Unused escrow returns automatically to your Wilpower wallet upon StopTransaction.
-                      </span>
+
+                    <div className="wp-detail-card">
+                      <h2>{activeStationObj?.name || 'Charger'} HMI & Escrow Readout</h2>
+                      <div className="wp-detail-row">
+                        <span>Charging voltage</span>
+                        <strong>{activeSession.voltageV.toFixed(1)} V</strong>
+                      </div>
+                      <div className="wp-detail-row">
+                        <span>Charging current</span>
+                        <strong>{activeSession.currentA.toFixed(1)} A</strong>
+                      </div>
+                      <div className="wp-detail-row">
+                        <span>Charge capacity (Energy.Active.Import)</span>
+                        <strong>{activeSession.kwhDelivered.toFixed(2)} kWh ({activeSession.meterStopWh || 142550} Wh)</strong>
+                      </div>
+                      <div className="wp-detail-row">
+                        <span>Charging time / Remaining time</span>
+                        <strong>{formatDuration(activeSession.elapsedSeconds)} / {activeSession.remainingMinutes ?? 22} min</strong>
+                      </div>
+                      <div className="wp-detail-row">
+                        <span>Amount of consumption</span>
+                        <strong>{formatGhs(activeSession.accruedCost)}</strong>
+                      </div>
+                      <div className="wp-detail-row">
+                        <span>Card / Wallet balance</span>
+                        <strong>{formatGhs(activeSession.cardBalanceGhs ?? wallet.availableBalance)}</strong>
+                      </div>
+                      <div className="wp-detail-row">
+                        <span>Current electricity price</span>
+                        <strong>{formatGhs(activeSession.tariffPerKwh || 5.00)} / kWh</strong>
+                      </div>
+                      <div className="wp-detail-row">
+                        <span>Pre-authorization escrow hold</span>
+                        <strong>{formatGhs(activeSession.preauthHoldAmount)}</strong>
+                      </div>
+                      <div className="wp-detail-row">
+                        <span>Estimated wallet refund</span>
+                        <strong>{formatGhs(Math.max(0, activeSession.preauthHoldAmount - activeSession.accruedCost))}</strong>
+                      </div>
+                      <div className="wp-detail-row">
+                        <span>Pile / Stake ID & Temperature</span>
+                        <strong>{activeStationObj?.pileNumber || selectedStation?.pileNumber || '19046744073709551615'} · {(activeSession?.temperatureC || 34.8).toFixed(1)} °C</strong>
+                      </div>
+                      <div className="wp-notice">
+                        <ShieldCheck size={17} />
+                        <span>
+                          OCPP 1.6J MeterValues.req sampled every 3 seconds. Unused escrow returns automatically to your Wilpower wallet upon StopTransaction.
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
+                </>
               ) : (
-                <div className="wp-empty-session">
-                  <div className="wp-empty-icon">
-                    <BatteryCharging size={26} />
-                  </div>
-                  <h2>Ready when the cable is connected</h2>
-                  <p>
-                    Greenwood Event Center ({selectedStation?.stationId || 'CL-KSI-001'}) is ONLINE on OCPP 1.6J. Choose Outlet A (GB/T 160 kW) or Outlet B (GB/T 160 kW) to begin charging immediately.
-                  </p>
-                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
-                    <button
-                      type="button"
-                      className="wp-primary-button"
-                      onClick={() => startCharging(selectedStation, 1)}
-                    >
-                      <Zap size={16} />
-                      <span>Start Outlet A (GB/T 160 kW)</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="wp-outline-button"
-                      onClick={() => startCharging(selectedStation, 2)}
-                    >
-                      <Zap size={16} />
-                      <span>Start Outlet B (GB/T 160 kW)</span>
-                    </button>
-                  </div>
+                <div className="wp-charge-stations-grid">
+                  {stations.map((st, idx) => {
+                    const maxKw = Math.max(...st.connectors.map((c) => c.maxPowerKw || 0), 40);
+                    const rate = st.connectors[0]?.tariffPerKwh ?? 5.0;
+                    const availCount = st.isOnline
+                      ? st.connectors.filter((c) => c.status === 'Available' || c.status === 'Reserved').length
+                      : 0;
+                    const img =
+                      st.stationId === 'CL-KSI-002'
+                        ? '/stations/station2-40kw.jpg?v=3'
+                        : '/stations/station-a.jpg?v=3';
+                    return (
+                      <div key={st.id} className="wp-charge-station-card">
+                        <div className="wp-charge-station-head">
+                          <div>
+                            <span className="wp-kicker">STATION {idx + 1} · {st.stationId}</span>
+                            <h2>{st.name}</h2>
+                          </div>
+                          <span className={`wp-maphome-status ${st.isOnline ? 'is-online' : 'is-offline'}`}>
+                            <i />
+                            {st.isOnline ? 'Online' : 'Offline'}
+                          </span>
+                        </div>
+
+                        <div className="wp-charge-station-photo">
+                          <img src={img} alt={st.name} loading="eager" />
+                        </div>
+
+                        <div className="wp-charge-station-meta">
+                          <span><strong>{maxKw} kW</strong> {st.connectors.length > 1 ? 'Dual GB/T' : 'Single GB/T'}</span>
+                          <span><strong>GH₵ {rate.toFixed(2)}</strong> / kWh</span>
+                          <span>
+                            {st.isOnline
+                              ? availCount > 0
+                                ? `${availCount} Available`
+                                : 'In Use'
+                              : 'Unavailable'}
+                          </span>
+                        </div>
+
+                        {st.isOnline ? (
+                          <div className="wp-charge-station-actions">
+                            {st.connectors.map((c) => {
+                              const canStart = c.status === 'Available' || c.status === 'Reserved';
+                              return (
+                                <button
+                                  key={c.connectorId}
+                                  type="button"
+                                  className="wp-outline-button wp-charge-outlet-btn"
+                                  disabled={!canStart}
+                                  onClick={() => {
+                                    setSelectedStationId(st.id);
+                                    setSelectedConnectorId(c.connectorId);
+                                    startCharging(st, c.connectorId);
+                                  }}
+                                >
+                                  <Zap size={15} />
+                                  <span>
+                                    {canStart
+                                      ? st.connectors.length > 1
+                                        ? `Start ${c.label || `Outlet ${c.connectorId}`} (${c.maxPowerKw} kW ${c.type})`
+                                        : `Start Charging (${c.maxPowerKw} kW ${c.type})`
+                                      : `${c.label || `Outlet ${c.connectorId}`} · ${c.status}`}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="wp-charge-offline-box">
+                            <BatteryCharging size={18} />
+                            <div>
+                              <strong>Currently Offline</strong>
+                              <span>This charger is not connected to the Wilpower network and cannot start a session right now.</span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </section>
-          )}
+            );
+          })()}
 
           {view === 'wallet' && (
             <section className="wp-page">

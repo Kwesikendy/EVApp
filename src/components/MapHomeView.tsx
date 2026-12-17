@@ -261,7 +261,10 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
     selectedStation.connectors.find((c) => c.connectorId === selectedConnectorId) ||
     selectedStation.connectors[0];
 
-  const availableCount = selectedStation.connectors.filter((c) => c.status === 'Available').length;
+  const availableCount = selectedStation.isOnline
+    ? selectedStation.connectors.filter((c) => c.status === 'Available').length
+    : 0;
+  const onlineStationCount = stations.filter((s) => s.isOnline).length;
   const tariff = activeConnector?.tariffPerKwh ?? 5.0;
   const stationPhoto =
     selectedStation.stationId === 'CL-KSI-002'
@@ -334,9 +337,9 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                 Opoku Bandoh Plaza, Kumasi · <b>GH₵ {tariff.toFixed(2)}/kWh</b>
               </span>
             </div>
-            <span className={`wp-maphome-status ${selectedStation.isOnline ? 'is-online' : 'is-offline'}`}>
+            <span className={`wp-maphome-status ${onlineStationCount > 0 ? 'is-online' : 'is-offline'}`}>
               <i />
-              {selectedStation.isOnline ? 'Online' : 'Offline'}
+              {onlineStationCount > 0 ? `${onlineStationCount} Online` : 'Offline'}
             </span>
           </div>
           <div className="wp-maphome-dock-actions">
@@ -418,7 +421,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
               <div className="wp-maphome-picker-grid">
                 {stations.map((st, idx) => {
                   const maxKw = Math.max(...st.connectors.map((c) => c.maxPowerKw || 0), 40);
-                  const avail = st.connectors.filter((c) => c.status === 'Available').length;
+                  const avail = st.isOnline ? st.connectors.filter((c) => c.status === 'Available').length : 0;
                   const img =
                     st.stationId === 'CL-KSI-002'
                       ? '/stations/station2-40kw.jpg?v=3'
@@ -445,7 +448,13 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                             {st.isOnline ? 'Online' : 'Offline'}
                           </span>
                         </div>
-                        <small>{st.connectors.length > 1 ? `Dual GB/T · ${avail} Ready` : `Single Gun GB/T · ${avail} Ready`}</small>
+                        <small>
+                          {!st.isOnline
+                            ? `${st.connectors.length > 1 ? 'Dual GB/T' : 'Single Gun GB/T'} · Unavailable`
+                            : st.connectors.length > 1
+                              ? `Dual GB/T · ${avail} Ready`
+                              : `Single Gun GB/T · ${avail > 0 ? 'Available' : 'In Use'}`}
+                        </small>
                         <span className="wp-maphome-pick-rate">GH₵ {(st.connectors[0]?.tariffPerKwh ?? 5).toFixed(2)}/kWh</span>
                       </div>
                     </button>
@@ -484,7 +493,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                   <span>{routeSummary ? formatDistance(routeSummary.distanceMeters) : `${selectedStation.distanceKm ?? 1.4} km`}</span>
                 </div>
                 <div className="wp-maphome-metric">
-                  <strong>{availableCount} Ready</strong>
+                  <strong>{selectedStation.isOnline ? `${availableCount} Ready` : 'Offline'}</strong>
                   <span>{selectedStation.connectors.length > 1 ? 'Dual GB/T' : '40kW GB/T'}</span>
                 </div>
               </div>
@@ -498,11 +507,14 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
               {selectedStation.connectors.length > 1 ? (
                 <div className="wp-maphome-outlets">
                   {selectedStation.connectors.map((c) => {
-                    const isPicked = pickedConnectorId === c.connectorId;
+                    const effectiveStatus = selectedStation.isOnline ? c.status : 'Offline';
+                    const isAvailable = selectedStation.isOnline && (c.status === 'Available' || c.status === 'Reserved');
+                    const isPicked = isAvailable && pickedConnectorId === c.connectorId;
                     return (
                       <button
                         key={c.connectorId}
                         type="button"
+                        disabled={!isAvailable}
                         className={`wp-maphome-outlet ${isPicked ? 'is-active' : ''}`}
                         onClick={() => {
                           setPickedConnectorId(c.connectorId);
@@ -510,7 +522,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                         }}
                       >
                         <strong>{c.label || `Outlet ${c.connectorId}`}</strong>
-                        <span>{c.maxPowerKw} kW {c.type} · {c.status}</span>
+                        <span>{c.maxPowerKw} kW {c.type} · {effectiveStatus}</span>
                       </button>
                     );
                   })}
@@ -519,7 +531,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                 <div className="wp-maphome-single-gun">
                   <Zap size={15} />
                   <span>
-                    Single Gun · <strong>{activeConnector?.maxPowerKw ?? 40} kW {activeConnector?.type ?? 'GB/T'}</strong> ({activeConnector?.status ?? 'Available'})
+                    Single Gun · <strong>{activeConnector?.maxPowerKw ?? 40} kW {activeConnector?.type ?? 'GB/T'}</strong> ({selectedStation.isOnline ? (activeConnector?.status ?? 'Available') : 'Offline · Unavailable'})
                   </span>
                 </div>
               )}
@@ -529,22 +541,30 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                 <button
                   type="button"
                   className="wp-primary-button wp-maphome-cta"
-                  disabled={selectedStation.connectors.length > 1 && pickedConnectorId === null}
+                  disabled={
+                    !selectedStation.isOnline ||
+                    availableCount === 0 ||
+                    (selectedStation.connectors.length > 1 && pickedConnectorId === null)
+                  }
                   onClick={() => {
                     const targetCid =
                       selectedStation.connectors.length > 1
                         ? pickedConnectorId
                         : (activeConnector?.connectorId ?? 1);
-                    if (targetCid !== null) {
+                    if (targetCid !== null && selectedStation.isOnline) {
                       onStartCharging(selectedStation, targetCid);
                     }
                   }}
                 >
                   <Zap size={17} />
                   <span>
-                    {selectedStation.connectors.length > 1 && pickedConnectorId === null
-                      ? 'Select Outlet A or B'
-                      : `Start Charging${selectedStation.connectors.length > 1 && activeConnector?.label ? ` · ${activeConnector.label}` : ''}`}
+                    {!selectedStation.isOnline
+                      ? 'Station Offline · Unavailable'
+                      : availableCount === 0
+                        ? 'All Outlets Busy'
+                        : selectedStation.connectors.length > 1 && pickedConnectorId === null
+                          ? 'Select Outlet A or B'
+                          : `Start Charging${selectedStation.connectors.length > 1 && activeConnector?.label ? ` · ${activeConnector.label}` : ''}`}
                   </span>
                 </button>
                 <button

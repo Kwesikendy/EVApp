@@ -277,3 +277,4 @@ The admin surface is intentionally isolated from the normal driver experience. A
 - [x] Redesigned Sign-In / Sign-Up web & mobile layout and fixed light/mint contrast bugs with neumorphic/claymorphic card styling.
 
 - [x] Upgraded Moolre SMS dispatch to POST JSON + GET fallback and suppressed sandbox OTP when live SMS succeeds (requires valid MOOLRE_VAS_KEY in Vercel/env).
+- [x] Fixed dual-station Charging tab (`WillPowerApp.tsx`) to display both Station 1 (160 kW Dual GB/T) and Station 2 (40 kW Single GB/T) with live Online/Offline status and active `IN USE` badge, and enforced truthful offline `Unavailable` connector status across `/api/stations`, `/api/ocpp/remote-start`, and `MapHomeView.tsx`.
