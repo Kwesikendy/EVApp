@@ -224,7 +224,7 @@ function ensurePgPool(): Pool | null {
  * (e.g., hardware test sessions mistakenly settled before strict escrow guards were added).
  * Returns true if the user record was repaired and should be persisted back to the DB.
  */
-function sanitizeUserWallet(user: UserProfile): boolean {
+export function sanitizeUserWallet(user: UserProfile): boolean {
   let changed = false;
 
   if (!Number.isFinite(user.heldEscrow) || (user.heldEscrow || 0) < 0) {
@@ -883,11 +883,15 @@ export function creditUserWallet(
     USERS_DB.set(norm, user);
   }
 
+  if (!user.transactions) user.transactions = [];
+  if (reference && user.transactions.some((t) => t.reference === reference && t.type === 'TOPUP')) {
+    return user;
+  }
+
   const baseBalance = Math.max(0, Number(user.walletBalance || 0));
   user.walletBalance = +(baseBalance + safeAmount).toFixed(2);
   user.updatedAt = new Date().toISOString();
 
-  if (!user.transactions) user.transactions = [];
   user.transactions.unshift({
     id: `tx-${Date.now()}`,
     timestamp: new Date().toISOString(),

@@ -688,10 +688,13 @@ function creditUserWallet(phoneNumber, amount, description, reference, provider)
     };
     USERS_DB.set(norm, user);
   }
+  if (!user.transactions) user.transactions = [];
+  if (reference && user.transactions.some((t) => t.reference === reference && t.type === "TOPUP")) {
+    return user;
+  }
   const baseBalance = Math.max(0, Number(user.walletBalance || 0));
   user.walletBalance = +(baseBalance + safeAmount).toFixed(2);
   user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  if (!user.transactions) user.transactions = [];
   user.transactions.unshift({
     id: `tx-${Date.now()}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
@@ -3552,7 +3555,11 @@ app.get("/api/wallet", (req, res) => {
 });
 app.post("/api/wallet/topup", (req, res) => {
   const { amount, provider = "MOMO", phone } = req.body;
-  const targetPhone = phone || "+233248901204";
+  const targetPhone = typeof phone === "string" ? phone.trim() : "";
+  if (!targetPhone) {
+    res.status(400).json({ error: "Registered phone number is required" });
+    return;
+  }
   const numAmount = parseFloat(amount);
   if (isNaN(numAmount) || numAmount <= 0) {
     res.status(400).json({ error: "Invalid top-up amount" });
@@ -3572,7 +3579,11 @@ app.post("/api/wallet/topup", (req, res) => {
 app.post("/api/wallet/momo-initiate", async (req, res) => {
   try {
     const { amount, provider = "MTN", phone } = req.body;
-    const targetPhone = phone || "+233248901204";
+    const targetPhone = typeof phone === "string" ? phone.trim() : "";
+    if (!targetPhone) {
+      res.status(400).json({ error: "Registered phone number is required" });
+      return;
+    }
     const numAmount = parseFloat(amount);
     if (isNaN(numAmount) || numAmount <= 0) {
       res.status(400).json({ error: "Invalid payment amount" });
@@ -3591,7 +3602,11 @@ app.post("/api/wallet/momo-initiate", async (req, res) => {
 app.post("/api/wallet/momo-confirm", (req, res) => {
   try {
     const { transactionId, amount, provider = "MTN", phone, pin } = req.body;
-    const targetPhone = phone || "+233248901204";
+    const targetPhone = typeof phone === "string" ? phone.trim() : "";
+    if (!targetPhone) {
+      res.status(400).json({ error: "Registered phone number is required" });
+      return;
+    }
     const numAmount = parseFloat(amount);
     if (isNaN(numAmount) || numAmount <= 0) {
       res.status(400).json({ error: "Invalid payment amount" });
@@ -3616,7 +3631,11 @@ app.post("/api/wallet/momo-confirm", (req, res) => {
 app.post("/api/wallet/paystack-initialize", async (req, res) => {
   try {
     const { amount, phone, email, displayName, channels } = req.body || {};
-    const targetPhone = phone || "+233248901204";
+    const targetPhone = typeof phone === "string" ? phone.trim() : "";
+    if (!targetPhone) {
+      res.status(400).json({ error: "Registered phone number is required" });
+      return;
+    }
     const numAmount = parseFloat(amount);
     if (!Number.isFinite(numAmount) || numAmount <= 0) {
       res.status(400).json({ success: false, error: "Invalid payment amount." });
@@ -4309,7 +4328,10 @@ app.post("/api/user/delete-request", (req, res) => {
   });
 });
 app.get("/api/user/profile", (req, res) => {
-  const phone = req.query.phoneNumber || "+233248901204";
+  const phone = typeof req.query.phoneNumber === "string" ? req.query.phoneNumber.trim() : "";
+  if (!phone) {
+    return res.status(400).json({ error: "Phone number is required" });
+  }
   const profile = getUserProfile(phone);
   if (!profile) {
     return res.status(404).json({ error: "User profile not found" });
