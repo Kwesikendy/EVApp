@@ -94,6 +94,8 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
   } | null>(null);
   const [routeLoading, setRouteLoading] = useState(false);
   const [showStations, setShowStations] = useState(false);
+  const [hasPickedStation, setHasPickedStation] = useState(false);
+  const [pickedConnectorId, setPickedConnectorId] = useState<number | null>(null);
 
   const requestGps = useCallback(() => {
     if (!navigator.geolocation) {
@@ -341,7 +343,11 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
             <button
               type="button"
               className="wp-primary-button wp-maphome-cta"
-              onClick={() => setShowStations(true)}
+              onClick={() => {
+                setHasPickedStation(false);
+                setPickedConnectorId(null);
+                setShowStations(true);
+              }}
             >
               <Zap size={17} />
               <span>Go to Charging Stations</span>
@@ -376,11 +382,11 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
             </span>
           </div>
 
-          {/* Station Switcher Pills */}
+          {/* Station Switcher Pills — nothing pre-selected until the driver chooses */}
           {stations.length > 1 && (
             <div className="wp-maphome-switcher" role="tablist" aria-label="Select charging station">
               {stations.map((st, idx) => {
-                const isSelected = st.id === selectedStation.id;
+                const isSelected = hasPickedStation && st.id === selectedStation.id;
                 const maxKw = Math.max(...st.connectors.map((c) => c.maxPowerKw || 0), 40);
                 return (
                   <button
@@ -389,7 +395,11 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                     role="tab"
                     aria-selected={isSelected}
                     className={`wp-maphome-tab ${isSelected ? 'is-active' : ''}`}
-                    onClick={() => onSelectStation(st.id, st.connectors[0]?.connectorId || 1)}
+                    onClick={() => {
+                      setHasPickedStation(true);
+                      setPickedConnectorId(st.connectors.length === 1 ? st.connectors[0].connectorId : null);
+                      onSelectStation(st.id, st.connectors[0]?.connectorId || 1);
+                    }}
                   >
                     <span>Station {idx + 1}</span>
                     <small>{maxKw} kW</small>
@@ -399,96 +409,155 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
             </div>
           )}
 
-          {/* Header Row */}
-          <div className="wp-maphome-head">
-            <div>
-              <h2>{selectedStation.name}</h2>
-              <p>
-                <MapPin size={13} />
-                <span>{selectedStation.address}</span>
-              </p>
-            </div>
-            <span className={`wp-maphome-status ${selectedStation.isOnline ? 'is-online' : 'is-offline'}`}>
-              <i />
-              {selectedStation.isOnline ? 'Online' : 'Offline'}
-            </span>
-          </div>
-
-          {/* Clean 3-Metric Strip */}
-          <div className="wp-maphome-metrics">
-            <div className="wp-maphome-metric">
-              <strong className="is-lime">GH₵ {tariff.toFixed(2)}</strong>
-              <span>per kWh</span>
-            </div>
-            <div className="wp-maphome-metric">
-              <strong>
-                <Clock size={13} />{' '}
-                {routeSummary ? formatDuration(routeSummary.durationSeconds) : '4 min'}
-              </strong>
-              <span>{routeSummary ? formatDistance(routeSummary.distanceMeters) : `${selectedStation.distanceKm ?? 1.4} km`}</span>
-            </div>
-            <div className="wp-maphome-metric">
-              <strong>{availableCount} Ready</strong>
-              <span>{selectedStation.connectors.length > 1 ? 'Dual GB/T' : '40kW GB/T'}</span>
-            </div>
-          </div>
-
-          {/* Branded Real Station Photo */}
-          <div className="wp-maphome-photo">
-            <img src={stationPhoto} alt={selectedStation.name} loading="eager" />
-          </div>
-
-          {/* Outlet Selector (Dual-gun for Station 1, Single badge for Station 2) */}
-          {selectedStation.connectors.length > 1 ? (
-            <div className="wp-maphome-outlets">
-              {selectedStation.connectors.map((c) => {
-                const isPicked = c.connectorId === selectedConnectorId;
-                return (
-                  <button
-                    key={c.connectorId}
-                    type="button"
-                    className={`wp-maphome-outlet ${isPicked ? 'is-active' : ''}`}
-                    onClick={() => onSelectConnector(c.connectorId)}
-                  >
-                    <strong>{c.label || `Outlet ${c.connectorId}`}</strong>
-                    <span>{c.maxPowerKw} kW {c.type} · {c.status}</span>
-                  </button>
-                );
-              })}
+          {!hasPickedStation ? (
+            <div className="wp-maphome-picker">
+              <div className="wp-maphome-picker-head">
+                <h2>Choose a Charging Station</h2>
+                <p>Select Station 1 (160 kW) or Station 2 (40 kW) at Greenwood Event Center to continue.</p>
+              </div>
+              <div className="wp-maphome-picker-grid">
+                {stations.map((st, idx) => {
+                  const maxKw = Math.max(...st.connectors.map((c) => c.maxPowerKw || 0), 40);
+                  const avail = st.connectors.filter((c) => c.status === 'Available').length;
+                  const img =
+                    st.stationId === 'CL-KSI-002'
+                      ? '/stations/station2-40kw.jpg?v=3'
+                      : '/stations/station-a.jpg?v=3';
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      className="wp-maphome-pick-card"
+                      onClick={() => {
+                        setHasPickedStation(true);
+                        setPickedConnectorId(st.connectors.length === 1 ? st.connectors[0].connectorId : null);
+                        onSelectStation(st.id, st.connectors[0]?.connectorId || 1);
+                      }}
+                    >
+                      <div className="wp-maphome-pick-photo">
+                        <img src={img} alt={st.name} loading="eager" />
+                      </div>
+                      <div className="wp-maphome-pick-body">
+                        <div className="wp-maphome-pick-top">
+                          <strong>Station {idx + 1} · {maxKw} kW</strong>
+                          <span className={`wp-maphome-status ${st.isOnline ? 'is-online' : 'is-offline'}`}>
+                            <i />
+                            {st.isOnline ? 'Online' : 'Offline'}
+                          </span>
+                        </div>
+                        <small>{st.connectors.length > 1 ? `Dual GB/T · ${avail} Ready` : `Single Gun GB/T · ${avail} Ready`}</small>
+                        <span className="wp-maphome-pick-rate">GH₵ {(st.connectors[0]?.tariffPerKwh ?? 5).toFixed(2)}/kWh</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           ) : (
-            <div className="wp-maphome-single-gun">
-              <Zap size={15} />
-              <span>
-                Single Gun · <strong>{activeConnector?.maxPowerKw ?? 40} kW {activeConnector?.type ?? 'GB/T'}</strong> ({activeConnector?.status ?? 'Available'})
-              </span>
-            </div>
-          )}
+            <>
+              {/* Header Row */}
+              <div className="wp-maphome-head">
+                <div>
+                  <h2>{selectedStation.name}</h2>
+                  <p>
+                    <MapPin size={13} />
+                    <span>{selectedStation.address}</span>
+                  </p>
+                </div>
+                <span className={`wp-maphome-status ${selectedStation.isOnline ? 'is-online' : 'is-offline'}`}>
+                  <i />
+                  {selectedStation.isOnline ? 'Online' : 'Offline'}
+                </span>
+              </div>
 
-          {/* Primary CTA Buttons */}
-          <div className="wp-maphome-actions">
-            <button
-              type="button"
-              className="wp-primary-button wp-maphome-cta"
-              onClick={() => onStartCharging(selectedStation, activeConnector?.connectorId ?? 1)}
-            >
-              <Zap size={17} />
-              <span>
-                Start Charging
-                {selectedStation.connectors.length > 1 && activeConnector?.label
-                  ? ` · ${activeConnector.label}`
-                  : ''}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="wp-outline-button wp-maphome-navbtn"
-              onClick={() => onOpenNavigation(selectedStation)}
-            >
-              <Navigation size={16} />
-              <span>Navigate</span>
-            </button>
-          </div>
+              {/* Clean 3-Metric Strip */}
+              <div className="wp-maphome-metrics">
+                <div className="wp-maphome-metric">
+                  <strong className="is-lime">GH₵ {tariff.toFixed(2)}</strong>
+                  <span>per kWh</span>
+                </div>
+                <div className="wp-maphome-metric">
+                  <strong>
+                    <Clock size={13} />{' '}
+                    {routeSummary ? formatDuration(routeSummary.durationSeconds) : '4 min'}
+                  </strong>
+                  <span>{routeSummary ? formatDistance(routeSummary.distanceMeters) : `${selectedStation.distanceKm ?? 1.4} km`}</span>
+                </div>
+                <div className="wp-maphome-metric">
+                  <strong>{availableCount} Ready</strong>
+                  <span>{selectedStation.connectors.length > 1 ? 'Dual GB/T' : '40kW GB/T'}</span>
+                </div>
+              </div>
+
+              {/* Branded Real Station Photo (full charger visible without cropping logo) */}
+              <div className="wp-maphome-photo">
+                <img src={stationPhoto} alt={selectedStation.name} loading="eager" />
+              </div>
+
+              {/* Outlet Selector (Dual-gun: user picks A or B explicitly; Single-gun: ready) */}
+              {selectedStation.connectors.length > 1 ? (
+                <div className="wp-maphome-outlets">
+                  {selectedStation.connectors.map((c) => {
+                    const isPicked = pickedConnectorId === c.connectorId;
+                    return (
+                      <button
+                        key={c.connectorId}
+                        type="button"
+                        className={`wp-maphome-outlet ${isPicked ? 'is-active' : ''}`}
+                        onClick={() => {
+                          setPickedConnectorId(c.connectorId);
+                          onSelectConnector(c.connectorId);
+                        }}
+                      >
+                        <strong>{c.label || `Outlet ${c.connectorId}`}</strong>
+                        <span>{c.maxPowerKw} kW {c.type} · {c.status}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="wp-maphome-single-gun">
+                  <Zap size={15} />
+                  <span>
+                    Single Gun · <strong>{activeConnector?.maxPowerKw ?? 40} kW {activeConnector?.type ?? 'GB/T'}</strong> ({activeConnector?.status ?? 'Available'})
+                  </span>
+                </div>
+              )}
+
+              {/* Primary CTA Buttons */}
+              <div className="wp-maphome-actions">
+                <button
+                  type="button"
+                  className="wp-primary-button wp-maphome-cta"
+                  disabled={selectedStation.connectors.length > 1 && pickedConnectorId === null}
+                  onClick={() => {
+                    const targetCid =
+                      selectedStation.connectors.length > 1
+                        ? pickedConnectorId
+                        : (activeConnector?.connectorId ?? 1);
+                    if (targetCid !== null) {
+                      onStartCharging(selectedStation, targetCid);
+                    }
+                  }}
+                >
+                  <Zap size={17} />
+                  <span>
+                    {selectedStation.connectors.length > 1 && pickedConnectorId === null
+                      ? 'Select Outlet A or B'
+                      : `Start Charging${selectedStation.connectors.length > 1 && activeConnector?.label ? ` · ${activeConnector.label}` : ''}`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="wp-outline-button wp-maphome-navbtn"
+                  onClick={() => onOpenNavigation(selectedStation)}
+                >
+                  <Navigation size={16} />
+                  <span>Navigate</span>
+                </button>
+              </div>
+            </>
+          )}
 
           {/* Quick Wallet Bar */}
           <div className="wp-maphome-wallet-bar">

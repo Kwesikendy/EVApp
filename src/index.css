@@ -3008,3 +3008,109 @@ button, a, input, select, textarea {
     height: calc(100dvh - 168px - min(env(safe-area-inset-bottom), 18px));
   }
 }
+
+
+/* Unselected Station Picker Cards + Full Uncropped Branded Charger Photo */
+.wp-maphome-photo {
+  height: 250px;
+  padding: 6px;
+}
+.wp-maphome-photo img {
+  object-fit: contain !important;
+  object-position: center !important;
+  border-radius: 12px;
+}
+.wp-maphome-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.wp-maphome-picker-head h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--wp-white);
+  letter-spacing: -0.025em;
+}
+.wp-maphome-picker-head p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--wp-muted);
+}
+.wp-maphome-picker-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.wp-maphome-pick-card {
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  border-radius: 18px;
+  border: 1px solid var(--wp-line);
+  background: rgba(255, 255, 255, 0.03);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease, transform 140ms ease, background 160ms ease;
+}
+.wp-maphome-pick-card:hover {
+  border-color: rgba(189, 242, 46, 0.55);
+  background: rgba(189, 242, 46, 0.06);
+  transform: translateY(-2px);
+}
+.wp-maphome-pick-photo {
+  height: 170px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #09140d;
+  border: 1px solid var(--wp-line);
+  padding: 4px;
+}
+.wp-maphome-pick-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.wp-maphome-pick-body {
+  padding: 10px 4px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wp-maphome-pick-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.wp-maphome-pick-top strong {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--wp-white);
+}
+.wp-maphome-pick-body small {
+  font-size: 11.5px;
+  color: var(--wp-muted);
+}
+.wp-maphome-pick-rate {
+  margin-top: 2px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #bdf22e;
+}
+html[data-wp-theme='mint'] .wp-maphome-picker-head h2,
+html[data-wp-theme='light'] .wp-maphome-picker-head h2,
+html[data-wp-theme='mint'] .wp-maphome-pick-top strong,
+html[data-wp-theme='light'] .wp-maphome-pick-top strong {
+  color: #0e2115;
+}
+html[data-wp-theme='mint'] .wp-maphome-pick-rate,
+html[data-wp-theme='light'] .wp-maphome-pick-rate {
+  color: #3f6b0c;
+}
+@media (max-width: 600px) {
+  .wp-maphome-picker-grid {
+    grid-template-columns: 1fr;
+  }
+}
