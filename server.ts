@@ -437,7 +437,7 @@ const ocpp16Engine = new Ocpp16Engine({
     connector.reservationId = undefined;
     connector.reservationExpiryDate = undefined;
 
-    const driverPhone = '+233248901204';
+    const driverPhone = '';
     const wallet = getUserWallet(driverPhone);
     const voltageV = 400.4;
     const currentA = Number(((connector.currentPowerKw * 1000) / voltageV).toFixed(1));
@@ -472,7 +472,7 @@ const ocpp16Engine = new Ocpp16Engine({
       tariffPerKwh: connector.tariffPerKwh,
       cardBalanceGhs: wallet.availableBalance,
       currency: 'GHS',
-      preauthHoldAmount: 25,
+      preauthHoldAmount: 0,
       status: 'Charging',
       meterValuesLog: [
         {
@@ -509,8 +509,8 @@ const ocpp16Engine = new Ocpp16Engine({
       connector.currentPowerKw = 0;
     }
 
-    const driverPhone = finished.driverPhone || '+233248901204';
-    if (!finished.isFleetSession && finished.preauthHoldAmount > 0) {
+    const driverPhone = finished.driverPhone || '';
+    if (driverPhone && !finished.isFleetSession && finished.preauthHoldAmount > 0) {
       settleAndReleaseEscrow(driverPhone, finished.accruedCost, finished.preauthHoldAmount, {
         sessionId: finished.sessionId,
         kwhDelivered: finished.kwhDelivered,
@@ -571,10 +571,33 @@ setInterval(() => {
     ACTIVE_SESSION.tariffPerKwh = rate;
     ACTIVE_SESSION.accruedCost = +(ACTIVE_SESSION.kwhDelivered * rate).toFixed(2);
 
-    const driverWallet = getUserWallet(ACTIVE_SESSION.driverPhone || '+233248901204');
+    const driverWallet = ACTIVE_SESSION.driverPhone ? getUserWallet(ACTIVE_SESSION.driverPhone) : { availableBalance: 0, heldBalance: 0 };
     ACTIVE_SESSION.cardBalanceGhs = Number(
       Math.max(0, driverWallet.availableBalance + driverWallet.heldBalance - ACTIVE_SESSION.accruedCost).toFixed(2)
     );
+
+    // Auto-stop prepaid app session when driver's full prepaid balance + held escrow is consumed
+    const totalPrepaidBudget = driverWallet.availableBalance + driverWallet.heldBalance;
+    if (
+      ACTIVE_SESSION.driverPhone &&
+      !ACTIVE_SESSION.isFleetSession &&
+      ACTIVE_SESSION.preauthHoldAmount > 0 &&
+      totalPrepaidBudget > 0 &&
+      ACTIVE_SESSION.accruedCost >= totalPrepaidBudget
+    ) {
+      const finished = { ...ACTIVE_SESSION, stopReason: 'DeAuthorized' as OcppStopReason, status: 'Completed' as const };
+      if (connector) {
+        connector.status = 'Available';
+        connector.errorCode = 'NoError';
+        connector.currentPowerKw = 0;
+      }
+      settleAndReleaseEscrow(ACTIVE_SESSION.driverPhone, totalPrepaidBudget, ACTIVE_SESSION.preauthHoldAmount, {
+        sessionId: finished.sessionId,
+        kwhDelivered: finished.kwhDelivered,
+      });
+      ACTIVE_SESSION = null;
+      return;
+    }
 
     // Add periodic MeterValue packet to telemetry log every 3 seconds
     if (ACTIVE_SESSION.elapsedSeconds % 3 === 0) {
@@ -1429,7 +1452,7 @@ app.post('/api/ocpp/unlock', async (req, res) => {
 // OCPP Remote Start Transaction with Pre-Auth Hold
 app.post(['/api/ocpp/remote-start', '/api/charge/start'], (req, res) => {
   const { stationId, connectorId, isFleet, vin, preauthHoldAmount = 25, phoneNumber, idTag } = req.body;
-  const driverPhone = phoneNumber || '+233248901204';
+  const driverPhone = typeof phoneNumber === 'string' ? phoneNumber.trim() : '';
 
   if (ACTIVE_SESSION) {
     res.status(400).json({ error: 'An active charging session is already in progress' });
@@ -1622,10 +1645,10 @@ app.post(['/api/ocpp/remote-stop', '/api/charge/stop'], (req, res) => {
     connector.currentPowerKw = 0;
   }
 
-  const driverPhone = req.body.phoneNumber || session.driverPhone || '+233248901204';
+  const driverPhone = req.body.phoneNumber || session.driverPhone || '';
 
   // Financial reconciliation:
-  if (!session.isFleetSession) {
+  if (!session.isFleetSession && driverPhone && session.preauthHoldAmount > 0) {
     const actualCost = Math.round(session.accruedCost * 100) / 100;
     const holdAmount = session.preauthHoldAmount;
 

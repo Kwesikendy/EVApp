@@ -508,7 +508,7 @@ export default function handler(req: any, res: any) {
 
     const wallet = getOrUpdateUserWallet(phoneNumber, (u) => {
       if (!isFleet) {
-        u.walletBalance = Number((Number(u.walletBalance || 145.5) - preauthHoldAmount).toFixed(2));
+        u.walletBalance = Math.max(0, Number((Number(u.walletBalance || 0) - preauthHoldAmount).toFixed(2)));
         u.heldBalance = Number((Number(u.heldBalance || 0) + preauthHoldAmount).toFixed(2));
         u.transactions = u.transactions || [];
         u.transactions.unshift({

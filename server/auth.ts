@@ -218,6 +218,52 @@ function ensurePgPool(): Pool | null {
 }
 
 /**
+ * Repair any corrupted negative prepaid wallet balance or orphaned unheld settlements
+ * (e.g., hardware test sessions mistakenly settled before strict escrow guards were added).
+ * Returns true if the user record was repaired and should be persisted back to the DB.
+ */
+function sanitizeUserWallet(user: UserProfile): boolean {
+  let changed = false;
+
+  if (!Number.isFinite(user.heldEscrow) || (user.heldEscrow || 0) < 0) {
+    user.heldEscrow = 0;
+    changed = true;
+  }
+
+  const bal = Number(user.walletBalance);
+  const txs = Array.isArray(user.transactions) ? user.transactions : [];
+  const holdCount = txs.filter((t) => t.type === 'PREAUTH_HOLD').length;
+  const settleCount = txs.filter((t) => t.type === 'CHARGE_SETTLEMENT' || t.type === 'PREAUTH_RELEASE').length;
+
+  // Case 1: Negative balance caused by orphaned settlements with zero matching PREAUTH_HOLD
+  if (!Number.isFinite(bal) || bal < 0) {
+    if (holdCount === 0 && settleCount > 0) {
+      const cleanTxs = txs.filter(
+        (t) => t.type !== 'CHARGE_SETTLEMENT' && t.type !== 'PREAUTH_RELEASE'
+      );
+      const legitimateTopups = cleanTxs
+        .filter((t) => t.type === 'TOPUP' && t.status === 'SUCCESS')
+        .reduce((sum, t) => sum + Math.max(0, Number(t.amount) || 0), 0);
+      user.transactions = cleanTxs;
+      user.walletBalance = Math.max(0, +legitimateTopups.toFixed(2));
+      user.heldEscrow = 0;
+      user.updatedAt = new Date().toISOString();
+      console.warn(
+        `[Wilpower DB] Repaired orphaned settlements for ${user.phoneNumber}: restored wallet to GH₵ ${user.walletBalance.toFixed(2)}`
+      );
+      return true;
+    }
+
+    user.walletBalance = 0;
+    user.updatedAt = new Date().toISOString();
+    console.warn(`[Wilpower DB] Clamped negative wallet balance to GH₵ 0.00 for ${user.phoneNumber}`);
+    changed = true;
+  }
+
+  return changed;
+}
+
+/**
  * Initialize external database persistence (Hostinger MySQL or Supabase/Render Postgres).
  * Hydrates USERS_DB on server startup so accounts, vehicles, and GH₵ wallets survive redeploys.
  */
@@ -235,10 +281,14 @@ export async function initUserStore(): Promise<void> {
       `);
       const [rows] = await mPool.query<any[]>('SELECT phone_number, data FROM wilpower_users');
       let loaded = 0;
+      const repaired: UserProfile[] = [];
       for (const row of rows) {
         try {
           const user = (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) as UserProfile;
           if (user && user.phoneNumber) {
+            if (sanitizeUserWallet(user)) {
+              repaired.push(user);
+            }
             USERS_DB.set(normalizeGhanaPhoneNumber(user.phoneNumber), user);
             loaded++;
           }
@@ -247,7 +297,10 @@ export async function initUserStore(): Promise<void> {
         }
       }
       mysqlReady = true;
-      console.log(`[Wilpower DB] Connected to Hostinger MySQL (${loaded} driver accounts loaded).`);
+      if (repaired.length > 0) {
+        syncUsersToCloudDb(repaired);
+      }
+      console.log(`[Wilpower DB] Connected to Hostinger MySQL (${loaded} driver accounts loaded, ${repaired.length} repaired).`);
       return;
     } catch (err: any) {
       console.error('[Wilpower DB] MySQL init failed (falling back):', err?.message || err);
@@ -270,16 +323,23 @@ export async function initUserStore(): Promise<void> {
     `);
     const result = await pool.query('SELECT phone_number, data FROM wilpower_users');
     let loaded = 0;
+    const repaired: UserProfile[] = [];
     for (const row of result.rows) {
       const user = row.data as UserProfile;
       if (user && user.phoneNumber) {
+        if (sanitizeUserWallet(user)) {
+          repaired.push(user);
+        }
         const key = normalizeGhanaPhoneNumber(user.phoneNumber);
         USERS_DB.set(key, user);
         loaded++;
       }
     }
     pgReady = true;
-    console.log(`[Wilpower DB] Connected to Postgres (${loaded} driver accounts loaded).`);
+    if (repaired.length > 0) {
+      syncUsersToCloudDb(repaired);
+    }
+    console.log(`[Wilpower DB] Connected to Postgres (${loaded} driver accounts loaded, ${repaired.length} repaired).`);
   } catch (err: any) {
     console.error('[Wilpower DB] Postgres init failed (falling back to local disk):', err?.message || err);
   }
@@ -755,11 +815,14 @@ export function getUserWallet(phoneNumber?: string): {
     ? 'CARD'
     : 'MTN';
 
+  if (user.walletBalance < 0 || !Number.isFinite(user.walletBalance)) {
+    sanitizeUserWallet(user);
+  }
   return {
     userId: user.id,
     currency: 'GHS',
-    availableBalance: user.walletBalance,
-    heldBalance: user.heldEscrow || 0,
+    availableBalance: Math.max(0, Number(user.walletBalance || 0)),
+    heldBalance: Math.max(0, Number(user.heldEscrow || 0)),
     momoProvider: defaultProvider,
     phoneNumber: user.phoneNumber,
     transactions: user.transactions || [],
@@ -777,6 +840,7 @@ export function creditUserWallet(
   provider: 'MOMO' | 'CARD'
 ): UserProfile {
   const norm = normalizeGhanaPhoneNumber(phoneNumber);
+  const safeAmount = Math.max(0, +Number(amount || 0).toFixed(2));
   let user = USERS_DB.get(norm);
 
   if (!user) {
@@ -796,14 +860,15 @@ export function creditUserWallet(
     USERS_DB.set(norm, user);
   }
 
-  user.walletBalance = +(user.walletBalance + amount).toFixed(2);
+  const baseBalance = Math.max(0, Number(user.walletBalance || 0));
+  user.walletBalance = +(baseBalance + safeAmount).toFixed(2);
   user.updatedAt = new Date().toISOString();
 
   if (!user.transactions) user.transactions = [];
   user.transactions.unshift({
     id: `tx-${Date.now()}`,
     timestamp: new Date().toISOString(),
-    amount,
+    amount: safeAmount,
     type: 'TOPUP',
     status: 'SUCCESS',
     provider,
@@ -824,6 +889,15 @@ export function holdUserEscrow(
   holdAmount: number,
   stationName: string
 ): { success: boolean; availableBalance: number; heldEscrow: number; error?: string } {
+  if (!phoneNumber || !phoneNumber.trim()) {
+    return {
+      success: false,
+      availableBalance: 0,
+      heldEscrow: 0,
+      error: 'Please sign in with your registered phone number before starting a session.',
+    };
+  }
+  const safeHold = Math.max(0, +Number(holdAmount || 0).toFixed(2));
   const norm = normalizeGhanaPhoneNumber(phoneNumber);
   const user = USERS_DB.get(norm);
   if (!user) {
@@ -835,29 +909,30 @@ export function holdUserEscrow(
     };
   }
 
-  if (user.walletBalance < holdAmount) {
+  const currentBal = Math.max(0, Number(user.walletBalance || 0));
+  if (safeHold <= 0 || currentBal < safeHold) {
     return {
       success: false,
-      availableBalance: user.walletBalance,
-      heldEscrow: user.heldEscrow || 0,
-      error: `Insufficient wallet balance for pre-auth hold. Required: GH₵ ${holdAmount.toFixed(2)}, Available: GH₵ ${user.walletBalance.toFixed(2)}`,
+      availableBalance: currentBal,
+      heldEscrow: Math.max(0, Number(user.heldEscrow || 0)),
+      error: `Insufficient wallet balance for pre-auth hold. Required: GH₵ ${safeHold.toFixed(2)}, Available: GH₵ ${currentBal.toFixed(2)}`,
     };
   }
 
-  user.walletBalance = +(user.walletBalance - holdAmount).toFixed(2);
-  user.heldEscrow = +((user.heldEscrow || 0) + holdAmount).toFixed(2);
+  user.walletBalance = Math.max(0, +(currentBal - safeHold).toFixed(2));
+  user.heldEscrow = +(Math.max(0, Number(user.heldEscrow || 0)) + safeHold).toFixed(2);
   user.updatedAt = new Date().toISOString();
 
   if (!user.transactions) user.transactions = [];
   user.transactions.unshift({
     id: `hold-${Date.now()}`,
     timestamp: new Date().toISOString(),
-    amount: holdAmount,
+    amount: safeHold,
     type: 'PREAUTH_HOLD',
     status: 'SUCCESS',
     provider: user.defaultPaymentMethod === 'MASTERCARD' ? 'CARD' : 'MOMO',
     reference: `PREAUTH-${Date.now()}`,
-    description: `Security hold of GH₵ ${holdAmount.toFixed(2)} at ${stationName}`,
+    description: `Security hold of GH₵ ${safeHold.toFixed(2)} at ${stationName}`,
   });
 
   if (user.transactions.length > 50) user.transactions.pop();
@@ -879,6 +954,15 @@ export function settleAndReleaseEscrow(
   holdAmount: number,
   sessionDetails: { sessionId: string; kwhDelivered: number }
 ): { success: boolean; availableBalance: number; heldEscrow: number; user?: UserProfile; error?: string } {
+  if (!phoneNumber || !phoneNumber.trim()) {
+    return {
+      success: false,
+      availableBalance: 0,
+      heldEscrow: 0,
+      error: 'No driver phone linked to this session.',
+    };
+  }
+
   const norm = normalizeGhanaPhoneNumber(phoneNumber);
   const user = USERS_DB.get(norm);
   if (!user) {
@@ -890,15 +974,42 @@ export function settleAndReleaseEscrow(
     };
   }
 
-  // Release preauth hold
-  user.heldEscrow = Math.max(0, +((user.heldEscrow || 0) - holdAmount).toFixed(2));
+  // Strict guard: never settle/deduct from a driver who has no active escrow hold
+  const currentHeld = Math.max(0, Number(user.heldEscrow || 0));
+  if (currentHeld <= 0) {
+    return {
+      success: false,
+      availableBalance: Math.max(0, Number(user.walletBalance || 0)),
+      heldEscrow: 0,
+      user,
+      error: 'No active escrow hold on this account; skipping settlement.',
+    };
+  }
 
-  // Settle difference and prevent negative prepaid wallet balances
-  const refund = +(holdAmount - actualCost).toFixed(2);
-  if (refund > 0) {
-    user.walletBalance = +(user.walletBalance + refund).toFixed(2);
+  // Idempotency guard: never settle the same session twice
+  const stmtRef = `STMT-${sessionDetails.sessionId}`;
+  if ((user.transactions || []).some((t) => t.reference === stmtRef)) {
+    return {
+      success: true,
+      availableBalance: Math.max(0, Number(user.walletBalance || 0)),
+      heldEscrow: currentHeld,
+      user,
+    };
+  }
+
+  const effectiveHold = Math.min(currentHeld, Math.max(0, +Number(holdAmount || 0).toFixed(2)));
+  const safeCost = Math.max(0, +Number(actualCost || 0).toFixed(2));
+  const currentBal = Math.max(0, Number(user.walletBalance || 0));
+
+  // Release preauth hold
+  user.heldEscrow = Math.max(0, +(currentHeld - effectiveHold).toFixed(2));
+
+  // Settle difference and strictly enforce prepaid floor (>= GH₵ 0.00)
+  const refund = +(effectiveHold - safeCost).toFixed(2);
+  if (refund >= 0) {
+    user.walletBalance = +(currentBal + refund).toFixed(2);
   } else {
-    user.walletBalance = Math.max(0, +(user.walletBalance - (actualCost - holdAmount)).toFixed(2));
+    user.walletBalance = Math.max(0, +(currentBal - (safeCost - effectiveHold)).toFixed(2));
   }
   user.updatedAt = new Date().toISOString();
 
@@ -906,23 +1017,23 @@ export function settleAndReleaseEscrow(
   user.transactions.unshift({
     id: `rel-${Date.now()}`,
     timestamp: new Date().toISOString(),
-    amount: holdAmount,
+    amount: effectiveHold,
     type: 'PREAUTH_RELEASE',
     status: 'RELEASED',
     provider: user.defaultPaymentMethod === 'MASTERCARD' ? 'CARD' : 'MOMO',
     reference: `REL-${Date.now()}`,
-    description: `Release of GH₵ ${holdAmount.toFixed(2)} pre-auth security hold`,
+    description: `Release of GH₵ ${effectiveHold.toFixed(2)} pre-auth security hold`,
   });
 
   user.transactions.unshift({
     id: `settle-${Date.now()}`,
     timestamp: new Date().toISOString(),
-    amount: actualCost,
+    amount: safeCost,
     type: 'CHARGE_SETTLEMENT',
     status: 'SUCCESS',
     provider: user.defaultPaymentMethod === 'MASTERCARD' ? 'CARD' : 'MOMO',
-    reference: `STMT-${sessionDetails.sessionId}`,
-    description: `Settlement: ${sessionDetails.kwhDelivered.toFixed(2)} kWh consumed (GH₵ ${actualCost.toFixed(2)})`,
+    reference: stmtRef,
+    description: `Settlement: ${sessionDetails.kwhDelivered.toFixed(2)} kWh consumed (GH₵ ${safeCost.toFixed(2)})`,
   });
 
   if (user.transactions.length > 50) user.transactions.splice(50);

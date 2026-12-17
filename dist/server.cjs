@@ -180,6 +180,38 @@ function ensurePgPool() {
   }
   return pgPool;
 }
+function sanitizeUserWallet(user) {
+  let changed = false;
+  if (!Number.isFinite(user.heldEscrow) || (user.heldEscrow || 0) < 0) {
+    user.heldEscrow = 0;
+    changed = true;
+  }
+  const bal = Number(user.walletBalance);
+  const txs = Array.isArray(user.transactions) ? user.transactions : [];
+  const holdCount = txs.filter((t) => t.type === "PREAUTH_HOLD").length;
+  const settleCount = txs.filter((t) => t.type === "CHARGE_SETTLEMENT" || t.type === "PREAUTH_RELEASE").length;
+  if (!Number.isFinite(bal) || bal < 0) {
+    if (holdCount === 0 && settleCount > 0) {
+      const cleanTxs = txs.filter(
+        (t) => t.type !== "CHARGE_SETTLEMENT" && t.type !== "PREAUTH_RELEASE"
+      );
+      const legitimateTopups = cleanTxs.filter((t) => t.type === "TOPUP" && t.status === "SUCCESS").reduce((sum, t) => sum + Math.max(0, Number(t.amount) || 0), 0);
+      user.transactions = cleanTxs;
+      user.walletBalance = Math.max(0, +legitimateTopups.toFixed(2));
+      user.heldEscrow = 0;
+      user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      console.warn(
+        `[Wilpower DB] Repaired orphaned settlements for ${user.phoneNumber}: restored wallet to GH\u20B5 ${user.walletBalance.toFixed(2)}`
+      );
+      return true;
+    }
+    user.walletBalance = 0;
+    user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    console.warn(`[Wilpower DB] Clamped negative wallet balance to GH\u20B5 0.00 for ${user.phoneNumber}`);
+    changed = true;
+  }
+  return changed;
+}
 async function initUserStore() {
   const mPool = ensureMysqlPool();
   if (mPool) {
@@ -193,10 +225,14 @@ async function initUserStore() {
       `);
       const [rows] = await mPool.query("SELECT phone_number, data FROM wilpower_users");
       let loaded = 0;
+      const repaired = [];
       for (const row of rows) {
         try {
           const user = typeof row.data === "string" ? JSON.parse(row.data) : row.data;
           if (user && user.phoneNumber) {
+            if (sanitizeUserWallet(user)) {
+              repaired.push(user);
+            }
             USERS_DB.set(normalizeGhanaPhoneNumber(user.phoneNumber), user);
             loaded++;
           }
@@ -204,7 +240,10 @@ async function initUserStore() {
         }
       }
       mysqlReady = true;
-      console.log(`[Wilpower DB] Connected to Hostinger MySQL (${loaded} driver accounts loaded).`);
+      if (repaired.length > 0) {
+        syncUsersToCloudDb(repaired);
+      }
+      console.log(`[Wilpower DB] Connected to Hostinger MySQL (${loaded} driver accounts loaded, ${repaired.length} repaired).`);
       return;
     } catch (err) {
       console.error("[Wilpower DB] MySQL init failed (falling back):", err?.message || err);
@@ -225,16 +264,23 @@ async function initUserStore() {
     `);
     const result = await pool.query("SELECT phone_number, data FROM wilpower_users");
     let loaded = 0;
+    const repaired = [];
     for (const row of result.rows) {
       const user = row.data;
       if (user && user.phoneNumber) {
+        if (sanitizeUserWallet(user)) {
+          repaired.push(user);
+        }
         const key = normalizeGhanaPhoneNumber(user.phoneNumber);
         USERS_DB.set(key, user);
         loaded++;
       }
     }
     pgReady = true;
-    console.log(`[Wilpower DB] Connected to Postgres (${loaded} driver accounts loaded).`);
+    if (repaired.length > 0) {
+      syncUsersToCloudDb(repaired);
+    }
+    console.log(`[Wilpower DB] Connected to Postgres (${loaded} driver accounts loaded, ${repaired.length} repaired).`);
   } catch (err) {
     console.error("[Wilpower DB] Postgres init failed (falling back to local disk):", err?.message || err);
   }
@@ -586,11 +632,14 @@ function getUserWallet(phoneNumber) {
     };
   }
   const defaultProvider = user.defaultPaymentMethod === "TELECEL_CASH" ? "TELECEL" : user.defaultPaymentMethod === "MASTERCARD" ? "CARD" : "MTN";
+  if (user.walletBalance < 0 || !Number.isFinite(user.walletBalance)) {
+    sanitizeUserWallet(user);
+  }
   return {
     userId: user.id,
     currency: "GHS",
-    availableBalance: user.walletBalance,
-    heldBalance: user.heldEscrow || 0,
+    availableBalance: Math.max(0, Number(user.walletBalance || 0)),
+    heldBalance: Math.max(0, Number(user.heldEscrow || 0)),
     momoProvider: defaultProvider,
     phoneNumber: user.phoneNumber,
     transactions: user.transactions || []
@@ -598,6 +647,7 @@ function getUserWallet(phoneNumber) {
 }
 function creditUserWallet(phoneNumber, amount, description, reference, provider) {
   const norm = normalizeGhanaPhoneNumber(phoneNumber);
+  const safeAmount = Math.max(0, +Number(amount || 0).toFixed(2));
   let user = USERS_DB.get(norm);
   if (!user) {
     user = {
@@ -615,13 +665,14 @@ function creditUserWallet(phoneNumber, amount, description, reference, provider)
     };
     USERS_DB.set(norm, user);
   }
-  user.walletBalance = +(user.walletBalance + amount).toFixed(2);
+  const baseBalance = Math.max(0, Number(user.walletBalance || 0));
+  user.walletBalance = +(baseBalance + safeAmount).toFixed(2);
   user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   if (!user.transactions) user.transactions = [];
   user.transactions.unshift({
     id: `tx-${Date.now()}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-    amount,
+    amount: safeAmount,
     type: "TOPUP",
     status: "SUCCESS",
     provider,
@@ -633,6 +684,15 @@ function creditUserWallet(phoneNumber, amount, description, reference, provider)
   return user;
 }
 function holdUserEscrow(phoneNumber, holdAmount, stationName) {
+  if (!phoneNumber || !phoneNumber.trim()) {
+    return {
+      success: false,
+      availableBalance: 0,
+      heldEscrow: 0,
+      error: "Please sign in with your registered phone number before starting a session."
+    };
+  }
+  const safeHold = Math.max(0, +Number(holdAmount || 0).toFixed(2));
   const norm = normalizeGhanaPhoneNumber(phoneNumber);
   const user = USERS_DB.get(norm);
   if (!user) {
@@ -643,27 +703,28 @@ function holdUserEscrow(phoneNumber, holdAmount, stationName) {
       error: "Driver account not found. Please sign in with your registered profile first."
     };
   }
-  if (user.walletBalance < holdAmount) {
+  const currentBal = Math.max(0, Number(user.walletBalance || 0));
+  if (safeHold <= 0 || currentBal < safeHold) {
     return {
       success: false,
-      availableBalance: user.walletBalance,
-      heldEscrow: user.heldEscrow || 0,
-      error: `Insufficient wallet balance for pre-auth hold. Required: GH\u20B5 ${holdAmount.toFixed(2)}, Available: GH\u20B5 ${user.walletBalance.toFixed(2)}`
+      availableBalance: currentBal,
+      heldEscrow: Math.max(0, Number(user.heldEscrow || 0)),
+      error: `Insufficient wallet balance for pre-auth hold. Required: GH\u20B5 ${safeHold.toFixed(2)}, Available: GH\u20B5 ${currentBal.toFixed(2)}`
     };
   }
-  user.walletBalance = +(user.walletBalance - holdAmount).toFixed(2);
-  user.heldEscrow = +((user.heldEscrow || 0) + holdAmount).toFixed(2);
+  user.walletBalance = Math.max(0, +(currentBal - safeHold).toFixed(2));
+  user.heldEscrow = +(Math.max(0, Number(user.heldEscrow || 0)) + safeHold).toFixed(2);
   user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   if (!user.transactions) user.transactions = [];
   user.transactions.unshift({
     id: `hold-${Date.now()}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-    amount: holdAmount,
+    amount: safeHold,
     type: "PREAUTH_HOLD",
     status: "SUCCESS",
     provider: user.defaultPaymentMethod === "MASTERCARD" ? "CARD" : "MOMO",
     reference: `PREAUTH-${Date.now()}`,
-    description: `Security hold of GH\u20B5 ${holdAmount.toFixed(2)} at ${stationName}`
+    description: `Security hold of GH\u20B5 ${safeHold.toFixed(2)} at ${stationName}`
   });
   if (user.transactions.length > 50) user.transactions.pop();
   saveUsersToDisk();
@@ -674,6 +735,14 @@ function holdUserEscrow(phoneNumber, holdAmount, stationName) {
   };
 }
 function settleAndReleaseEscrow(phoneNumber, actualCost, holdAmount, sessionDetails) {
+  if (!phoneNumber || !phoneNumber.trim()) {
+    return {
+      success: false,
+      availableBalance: 0,
+      heldEscrow: 0,
+      error: "No driver phone linked to this session."
+    };
+  }
   const norm = normalizeGhanaPhoneNumber(phoneNumber);
   const user = USERS_DB.get(norm);
   if (!user) {
@@ -684,34 +753,56 @@ function settleAndReleaseEscrow(phoneNumber, actualCost, holdAmount, sessionDeta
       error: "No registered driver wallet matched for session settlement."
     };
   }
-  user.heldEscrow = Math.max(0, +((user.heldEscrow || 0) - holdAmount).toFixed(2));
-  const refund = +(holdAmount - actualCost).toFixed(2);
-  if (refund > 0) {
-    user.walletBalance = +(user.walletBalance + refund).toFixed(2);
+  const currentHeld = Math.max(0, Number(user.heldEscrow || 0));
+  if (currentHeld <= 0) {
+    return {
+      success: false,
+      availableBalance: Math.max(0, Number(user.walletBalance || 0)),
+      heldEscrow: 0,
+      user,
+      error: "No active escrow hold on this account; skipping settlement."
+    };
+  }
+  const stmtRef = `STMT-${sessionDetails.sessionId}`;
+  if ((user.transactions || []).some((t) => t.reference === stmtRef)) {
+    return {
+      success: true,
+      availableBalance: Math.max(0, Number(user.walletBalance || 0)),
+      heldEscrow: currentHeld,
+      user
+    };
+  }
+  const effectiveHold = Math.min(currentHeld, Math.max(0, +Number(holdAmount || 0).toFixed(2)));
+  const safeCost = Math.max(0, +Number(actualCost || 0).toFixed(2));
+  const currentBal = Math.max(0, Number(user.walletBalance || 0));
+  user.heldEscrow = Math.max(0, +(currentHeld - effectiveHold).toFixed(2));
+  const refund = +(effectiveHold - safeCost).toFixed(2);
+  if (refund >= 0) {
+    user.walletBalance = +(currentBal + refund).toFixed(2);
   } else {
-    user.walletBalance = Math.max(0, +(user.walletBalance - (actualCost - holdAmount)).toFixed(2));
+    user.walletBalance = Math.max(0, +(currentBal - (safeCost - effectiveHold)).toFixed(2));
   }
   user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   if (!user.transactions) user.transactions = [];
   user.transactions.unshift({
     id: `rel-${Date.now()}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-    amount: holdAmount,
+    amount: effectiveHold,
     type: "PREAUTH_RELEASE",
     status: "RELEASED",
     provider: user.defaultPaymentMethod === "MASTERCARD" ? "CARD" : "MOMO",
     reference: `REL-${Date.now()}`,
-    description: `Release of GH\u20B5 ${holdAmount.toFixed(2)} pre-auth security hold`
+    description: `Release of GH\u20B5 ${effectiveHold.toFixed(2)} pre-auth security hold`
   });
   user.transactions.unshift({
     id: `settle-${Date.now()}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-    amount: actualCost,
+    amount: safeCost,
     type: "CHARGE_SETTLEMENT",
     status: "SUCCESS",
     provider: user.defaultPaymentMethod === "MASTERCARD" ? "CARD" : "MOMO",
-    reference: `STMT-${sessionDetails.sessionId}`,
-    description: `Settlement: ${sessionDetails.kwhDelivered.toFixed(2)} kWh consumed (GH\u20B5 ${actualCost.toFixed(2)})`
+    reference: stmtRef,
+    description: `Settlement: ${sessionDetails.kwhDelivered.toFixed(2)} kWh consumed (GH\u20B5 ${safeCost.toFixed(2)})`
   });
   if (user.transactions.length > 50) user.transactions.splice(50);
   saveUsersToDisk();
@@ -2864,7 +2955,7 @@ var ocpp16Engine = new Ocpp16Engine({
     connector.reservedByIdTag = void 0;
     connector.reservationId = void 0;
     connector.reservationExpiryDate = void 0;
-    const driverPhone = "+233248901204";
+    const driverPhone = "";
     const wallet = getUserWallet(driverPhone);
     const voltageV = 400.4;
     const currentA = Number((connector.currentPowerKw * 1e3 / voltageV).toFixed(1));
@@ -2898,7 +2989,7 @@ var ocpp16Engine = new Ocpp16Engine({
       tariffPerKwh: connector.tariffPerKwh,
       cardBalanceGhs: wallet.availableBalance,
       currency: "GHS",
-      preauthHoldAmount: 25,
+      preauthHoldAmount: 0,
       status: "Charging",
       meterValuesLog: [
         {
@@ -2933,8 +3024,8 @@ var ocpp16Engine = new Ocpp16Engine({
       connector.errorCode = "NoError";
       connector.currentPowerKw = 0;
     }
-    const driverPhone = finished.driverPhone || "+233248901204";
-    if (!finished.isFleetSession && finished.preauthHoldAmount > 0) {
+    const driverPhone = finished.driverPhone || "";
+    if (driverPhone && !finished.isFleetSession && finished.preauthHoldAmount > 0) {
       settleAndReleaseEscrow(driverPhone, finished.accruedCost, finished.preauthHoldAmount, {
         sessionId: finished.sessionId,
         kwhDelivered: finished.kwhDelivered
@@ -2977,10 +3068,25 @@ setInterval(() => {
     const rate = connector?.tariffPerKwh || ACTIVE_SESSION.tariffPerKwh || 5;
     ACTIVE_SESSION.tariffPerKwh = rate;
     ACTIVE_SESSION.accruedCost = +(ACTIVE_SESSION.kwhDelivered * rate).toFixed(2);
-    const driverWallet = getUserWallet(ACTIVE_SESSION.driverPhone || "+233248901204");
+    const driverWallet = ACTIVE_SESSION.driverPhone ? getUserWallet(ACTIVE_SESSION.driverPhone) : { availableBalance: 0, heldBalance: 0 };
     ACTIVE_SESSION.cardBalanceGhs = Number(
       Math.max(0, driverWallet.availableBalance + driverWallet.heldBalance - ACTIVE_SESSION.accruedCost).toFixed(2)
     );
+    const totalPrepaidBudget = driverWallet.availableBalance + driverWallet.heldBalance;
+    if (ACTIVE_SESSION.driverPhone && !ACTIVE_SESSION.isFleetSession && ACTIVE_SESSION.preauthHoldAmount > 0 && totalPrepaidBudget > 0 && ACTIVE_SESSION.accruedCost >= totalPrepaidBudget) {
+      const finished = { ...ACTIVE_SESSION, stopReason: "DeAuthorized", status: "Completed" };
+      if (connector) {
+        connector.status = "Available";
+        connector.errorCode = "NoError";
+        connector.currentPowerKw = 0;
+      }
+      settleAndReleaseEscrow(ACTIVE_SESSION.driverPhone, totalPrepaidBudget, ACTIVE_SESSION.preauthHoldAmount, {
+        sessionId: finished.sessionId,
+        kwhDelivered: finished.kwhDelivered
+      });
+      ACTIVE_SESSION = null;
+      return;
+    }
     if (ACTIVE_SESSION.elapsedSeconds % 3 === 0) {
       ACTIVE_SESSION.meterValuesLog.push({
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
@@ -3697,7 +3803,7 @@ app.post("/api/ocpp/unlock", async (req, res) => {
 });
 app.post(["/api/ocpp/remote-start", "/api/charge/start"], (req, res) => {
   const { stationId, connectorId, isFleet, vin, preauthHoldAmount = 25, phoneNumber, idTag } = req.body;
-  const driverPhone = phoneNumber || "+233248901204";
+  const driverPhone = typeof phoneNumber === "string" ? phoneNumber.trim() : "";
   if (ACTIVE_SESSION) {
     res.status(400).json({ error: "An active charging session is already in progress" });
     return;
@@ -3865,8 +3971,8 @@ app.post(["/api/ocpp/remote-stop", "/api/charge/stop"], (req, res) => {
     connector.errorCode = "NoError";
     connector.currentPowerKw = 0;
   }
-  const driverPhone = req.body.phoneNumber || session.driverPhone || "+233248901204";
-  if (!session.isFleetSession) {
+  const driverPhone = req.body.phoneNumber || session.driverPhone || "";
+  if (!session.isFleetSession && driverPhone && session.preauthHoldAmount > 0) {
     const actualCost = Math.round(session.accruedCost * 100) / 100;
     const holdAmount = session.preauthHoldAmount;
     settleAndReleaseEscrow(driverPhone, actualCost, holdAmount, {
