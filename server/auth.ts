@@ -675,6 +675,33 @@ export function getUserProfile(phoneNumber: string): UserProfile | undefined {
   return USERS_DB.get(normalized);
 }
 
+export function setUserWalletBalance(
+  phoneNumber: string,
+  newBalance: number,
+  note = 'Admin balance adjustment'
+): UserProfile | undefined {
+  const norm = normalizeGhanaPhoneNumber(phoneNumber);
+  const user = USERS_DB.get(norm);
+  if (!user) return undefined;
+  user.walletBalance = Math.max(0, +Number(newBalance).toFixed(2));
+  user.heldEscrow = 0;
+  user.updatedAt = new Date().toISOString();
+  if (!user.transactions) user.transactions = [];
+  user.transactions.unshift({
+    id: `adj-${Date.now()}`,
+    timestamp: new Date().toISOString(),
+    amount: user.walletBalance,
+    type: 'TOPUP',
+    status: 'SUCCESS',
+    provider: 'MOMO',
+    reference: `ADMIN-ADJ-${Date.now().toString(36).toUpperCase()}`,
+    description: note,
+  });
+  if (user.transactions.length > 50) user.transactions.splice(50);
+  saveUsersToDisk();
+  return user;
+}
+
 export function getAllUsers(): UserProfile[] {
   return Array.from(USERS_DB.values()).sort(
     (a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime()
@@ -798,9 +825,14 @@ export function holdUserEscrow(
   stationName: string
 ): { success: boolean; availableBalance: number; heldEscrow: number; error?: string } {
   const norm = normalizeGhanaPhoneNumber(phoneNumber);
-  let user = USERS_DB.get(norm);
+  const user = USERS_DB.get(norm);
   if (!user) {
-    user = USERS_DB.get('+233248901204') || Array.from(USERS_DB.values())[0];
+    return {
+      success: false,
+      availableBalance: 0,
+      heldEscrow: 0,
+      error: 'Driver account not found. Please sign in with your registered profile first.',
+    };
   }
 
   if (user.walletBalance < holdAmount) {
@@ -848,20 +880,25 @@ export function settleAndReleaseEscrow(
   sessionDetails: { sessionId: string; kwhDelivered: number }
 ): { success: boolean; availableBalance: number; heldEscrow: number; user?: UserProfile; error?: string } {
   const norm = normalizeGhanaPhoneNumber(phoneNumber);
-  let user = USERS_DB.get(norm);
+  const user = USERS_DB.get(norm);
   if (!user) {
-    user = USERS_DB.get('+233248901204') || Array.from(USERS_DB.values())[0];
+    return {
+      success: false,
+      availableBalance: 0,
+      heldEscrow: 0,
+      error: 'No registered driver wallet matched for session settlement.',
+    };
   }
 
   // Release preauth hold
   user.heldEscrow = Math.max(0, +((user.heldEscrow || 0) - holdAmount).toFixed(2));
 
-  // Settle difference
+  // Settle difference and prevent negative prepaid wallet balances
   const refund = +(holdAmount - actualCost).toFixed(2);
   if (refund > 0) {
     user.walletBalance = +(user.walletBalance + refund).toFixed(2);
   } else {
-    user.walletBalance = +(user.walletBalance - (actualCost - holdAmount)).toFixed(2);
+    user.walletBalance = Math.max(0, +(user.walletBalance - (actualCost - holdAmount)).toFixed(2));
   }
   user.updatedAt = new Date().toISOString();
 

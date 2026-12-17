@@ -2960,3 +2960,51 @@ html[data-wp-theme='light'] .wp-maphome-sheet-badge {
     margin-top: 0;
   }
 }
+
+
+/* ==========================================================================
+   iOS SAFARI / iPHONE PWA POLISH (Safe Areas, -webkit-backdrop-filter, No Zoom)
+   ========================================================================== */
+html {
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+button, a, input, select, textarea {
+  touch-action: manipulation;
+}
+.wp-main,
+.wp-navigation-panel,
+.wa-content,
+.wa-tx-list {
+  -webkit-overflow-scrolling: touch;
+}
+.wp-maphome-top-pill,
+.wp-maphome-recenter,
+.wp-maphome-dock,
+.wp-maphome-sheet,
+.wp-nav-turn-banner,
+.wp-nav-driving-bar,
+.wp-mobile-nav,
+.wa-topbar,
+.wa-panel,
+.wa-metric {
+  -webkit-backdrop-filter: blur(18px);
+}
+@media (max-width: 720px) {
+  /* Prevent iOS Safari from auto-zooming when tapping inputs */
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+  .wp-topbar {
+    padding-top: max(env(safe-area-inset-top), 0px);
+    height: calc(68px + max(env(safe-area-inset-top), 0px));
+  }
+  .wp-mobile-nav {
+    bottom: calc(10px + min(env(safe-area-inset-bottom), 18px)) !important;
+  }
+  .wp-maphome-canvas-wrap {
+    height: calc(100dvh - 168px - min(env(safe-area-inset-bottom), 18px));
+  }
+}

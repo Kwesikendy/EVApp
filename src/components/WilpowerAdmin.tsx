@@ -372,6 +372,39 @@ export function WilpowerAdmin() {
     }
   }
 
+  async function setCustomerExactBalance(phone: string) {
+    const parsed = parseFloat(creditAmountInput);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      setNotice('Enter a valid Ghana Cedi (GH₵) balance (e.g. 1.00 or 0.00).');
+      return;
+    }
+    setCreditBusy(true);
+    try {
+      const res = await fetch(`/api/admin/customers/${encodeURIComponent(phone)}/balance`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          balance: parsed,
+          note: creditRefInput.trim() || `Admin set balance to GH₵ ${parsed.toFixed(2)}`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice(data.error || 'Could not update customer balance.');
+        return;
+      }
+      setCreditAmountInput('');
+      setCreditRefInput('');
+      setNotice(data.message || `Set balance to ${formatGhs(parsed)}.`);
+      await refreshOperations();
+    } catch {
+      setNotice('Network error updating customer balance.');
+    } finally {
+      setCreditBusy(false);
+    }
+  }
+
   const filteredCustomers = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
     if (!q) return customers;
@@ -1060,7 +1093,15 @@ export function WilpowerAdmin() {
                             disabled={creditBusy}
                             onClick={() => creditCustomerWallet(selectedCustomer.phoneNumber)}
                           >
-                            <span>{creditBusy ? 'Crediting...' : 'Credit Wallet'}</span>
+                            <span>{creditBusy ? 'Working...' : 'Credit Wallet'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="wa-btn-secondary"
+                            disabled={creditBusy}
+                            onClick={() => setCustomerExactBalance(selectedCustomer.phoneNumber)}
+                          >
+                            <span>Set Exact Balance</span>
                           </button>
                         </div>
                       </div>

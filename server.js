@@ -497,6 +497,28 @@ function getUserProfile(phoneNumber) {
   const normalized = normalizeGhanaPhoneNumber(phoneNumber);
   return USERS_DB.get(normalized);
 }
+function setUserWalletBalance(phoneNumber, newBalance, note = "Admin balance adjustment") {
+  const norm = normalizeGhanaPhoneNumber(phoneNumber);
+  const user = USERS_DB.get(norm);
+  if (!user) return void 0;
+  user.walletBalance = Math.max(0, +Number(newBalance).toFixed(2));
+  user.heldEscrow = 0;
+  user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  if (!user.transactions) user.transactions = [];
+  user.transactions.unshift({
+    id: `adj-${Date.now()}`,
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    amount: user.walletBalance,
+    type: "TOPUP",
+    status: "SUCCESS",
+    provider: "MOMO",
+    reference: `ADMIN-ADJ-${Date.now().toString(36).toUpperCase()}`,
+    description: note
+  });
+  if (user.transactions.length > 50) user.transactions.splice(50);
+  saveUsersToDisk();
+  return user;
+}
 function getAllUsers() {
   return Array.from(USERS_DB.values()).sort(
     (a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime()
@@ -578,9 +600,14 @@ function creditUserWallet(phoneNumber, amount, description, reference, provider)
 }
 function holdUserEscrow(phoneNumber, holdAmount, stationName) {
   const norm = normalizeGhanaPhoneNumber(phoneNumber);
-  let user = USERS_DB.get(norm);
+  const user = USERS_DB.get(norm);
   if (!user) {
-    user = USERS_DB.get("+233248901204") || Array.from(USERS_DB.values())[0];
+    return {
+      success: false,
+      availableBalance: 0,
+      heldEscrow: 0,
+      error: "Driver account not found. Please sign in with your registered profile first."
+    };
   }
   if (user.walletBalance < holdAmount) {
     return {
@@ -614,16 +641,21 @@ function holdUserEscrow(phoneNumber, holdAmount, stationName) {
 }
 function settleAndReleaseEscrow(phoneNumber, actualCost, holdAmount, sessionDetails) {
   const norm = normalizeGhanaPhoneNumber(phoneNumber);
-  let user = USERS_DB.get(norm);
+  const user = USERS_DB.get(norm);
   if (!user) {
-    user = USERS_DB.get("+233248901204") || Array.from(USERS_DB.values())[0];
+    return {
+      success: false,
+      availableBalance: 0,
+      heldEscrow: 0,
+      error: "No registered driver wallet matched for session settlement."
+    };
   }
   user.heldEscrow = Math.max(0, +((user.heldEscrow || 0) - holdAmount).toFixed(2));
   const refund = +(holdAmount - actualCost).toFixed(2);
   if (refund > 0) {
     user.walletBalance = +(user.walletBalance + refund).toFixed(2);
   } else {
-    user.walletBalance = +(user.walletBalance - (actualCost - holdAmount)).toFixed(2);
+    user.walletBalance = Math.max(0, +(user.walletBalance - (actualCost - holdAmount)).toFixed(2));
   }
   user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   if (!user.transactions) user.transactions = [];
@@ -3124,6 +3156,23 @@ app.get("/api/admin/customers", requireAdmin, (_req, res) => {
     };
   });
   res.json(customers);
+});
+app.put("/api/admin/customers/:phone/balance", requireAdminRole("super_admin", "network_operator", "finance_manager"), (req, res) => {
+  const rawPhone = decodeURIComponent(req.params.phone || "");
+  const balance = Number(req.body?.balance);
+  if (!Number.isFinite(balance) || balance < 0 || balance > 5e4) {
+    return res.status(400).json({ error: "Enter a valid non-negative Ghana Cedi balance." });
+  }
+  const note = typeof req.body?.note === "string" && req.body.note.trim() ? req.body.note.trim().slice(0, 180) : `Admin set wallet balance to GH\u20B5 ${balance.toFixed(2)}`;
+  const updated = setUserWalletBalance(rawPhone, balance, note);
+  if (!updated) {
+    return res.status(404).json({ error: "Customer account not found." });
+  }
+  return res.json({
+    success: true,
+    user: updated,
+    message: `Set ${updated.displayName || updated.phoneNumber}'s wallet balance to GH\u20B5 ${balance.toFixed(2)}.`
+  });
 });
 app.post("/api/admin/customers/:phone/credit", requireAdminRole("super_admin", "network_operator", "finance_manager"), (req, res) => {
   const rawPhone = decodeURIComponent(req.params.phone || "");

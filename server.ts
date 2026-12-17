@@ -24,6 +24,7 @@ import {
   normalizeGhanaPhoneNumber,
   getUserWallet,
   creditUserWallet,
+  setUserWalletBalance,
   holdUserEscrow,
   settleAndReleaseEscrow,
 } from './server/auth';
@@ -804,6 +805,27 @@ app.get('/api/admin/customers', requireAdmin, (_req, res) => {
     };
   });
   res.json(customers);
+});
+
+app.put('/api/admin/customers/:phone/balance', requireAdminRole('super_admin', 'network_operator', 'finance_manager'), (req, res) => {
+  const rawPhone = decodeURIComponent(req.params.phone || '');
+  const balance = Number(req.body?.balance);
+  if (!Number.isFinite(balance) || balance < 0 || balance > 50000) {
+    return res.status(400).json({ error: 'Enter a valid non-negative Ghana Cedi balance.' });
+  }
+  const note =
+    typeof req.body?.note === 'string' && req.body.note.trim()
+      ? req.body.note.trim().slice(0, 180)
+      : `Admin set wallet balance to GH₵ ${balance.toFixed(2)}`;
+  const updated = setUserWalletBalance(rawPhone, balance, note);
+  if (!updated) {
+    return res.status(404).json({ error: 'Customer account not found.' });
+  }
+  return res.json({
+    success: true,
+    user: updated,
+    message: `Set ${updated.displayName || updated.phoneNumber}'s wallet balance to GH₵ ${balance.toFixed(2)}.`,
+  });
 });
 
 app.post('/api/admin/customers/:phone/credit', requireAdminRole('super_admin', 'network_operator', 'finance_manager'), (req, res) => {
