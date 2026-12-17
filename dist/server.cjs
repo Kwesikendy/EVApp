@@ -129,6 +129,8 @@ var pgPool = null;
 var pgReady = false;
 var mysqlPool = null;
 var mysqlReady = false;
+var lastDbError = null;
+var dbRetryTimer = null;
 function cleanEnv(val) {
   return (val || "").replace(/^["']|["']$/g, "").trim();
 }
@@ -240,13 +242,31 @@ async function initUserStore() {
         }
       }
       mysqlReady = true;
+      lastDbError = null;
+      if (dbRetryTimer) {
+        clearInterval(dbRetryTimer);
+        dbRetryTimer = null;
+      }
       if (repaired.length > 0) {
         syncUsersToCloudDb(repaired);
       }
       console.log(`[Wilpower DB] Connected to Hostinger MySQL (${loaded} driver accounts loaded, ${repaired.length} repaired).`);
       return;
     } catch (err) {
-      console.error("[Wilpower DB] MySQL init failed (falling back):", err?.message || err);
+      lastDbError = String(err?.message || err || "MySQL connection failed");
+      console.error("[Wilpower DB] MySQL init failed (falling back):", lastDbError);
+      try {
+        await mPool.end();
+      } catch {
+      }
+      mysqlPool = null;
+      if (!dbRetryTimer) {
+        dbRetryTimer = setInterval(() => {
+          if (!mysqlReady && !pgReady) {
+            void initUserStore();
+          }
+        }, 3e4);
+      }
     }
   }
   const pool = ensurePgPool();
@@ -289,6 +309,9 @@ function getActiveDatabaseMode() {
   if (mysqlReady) return "mysql";
   if (pgReady) return "postgres";
   return "local-json";
+}
+function getLastDatabaseError() {
+  return lastDbError;
 }
 function syncUsersToCloudDb(users) {
   if (mysqlReady && mysqlPool) {
@@ -3178,7 +3201,8 @@ app.get("/api/health", (_req, res) => {
     ocppVersion: "OCPP 1.6J Edition 2 / 2.0.1",
     activeSessions: ACTIVE_SESSION ? 1 : 0,
     greenwoodStatus: STATIONS[0]?.isOnline ? "ONLINE" : "OFFLINE",
-    database: getActiveDatabaseMode()
+    database: getActiveDatabaseMode(),
+    databaseError: getLastDatabaseError() || void 0
   });
 });
 app.get("/api/admin/auth/config", (_req, res) => {

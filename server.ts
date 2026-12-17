@@ -16,6 +16,7 @@ import type {
 import {
   sendOtp,
   getActiveDatabaseMode,
+  getLastDatabaseError,
   initUserStore,
   verifyOtp,
   getUserProfile,
@@ -700,6 +701,7 @@ app.get('/api/health', (_req, res) => {
     activeSessions: ACTIVE_SESSION ? 1 : 0,
     greenwoodStatus: STATIONS[0]?.isOnline ? 'ONLINE' : 'OFFLINE',
     database: getActiveDatabaseMode(),
+    databaseError: getLastDatabaseError() || undefined,
   });
 });
 

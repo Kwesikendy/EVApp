@@ -160,6 +160,8 @@ let pgPool: Pool | null = null;
 let pgReady = false;
 let mysqlPool: mysql.Pool | null = null;
 let mysqlReady = false;
+let lastDbError: string | null = null;
+let dbRetryTimer: ReturnType<typeof setInterval> | null = null;
 
 function cleanEnv(val?: string): string {
   return (val || '').replace(/^["']|["']$/g, '').trim();
@@ -297,13 +299,30 @@ export async function initUserStore(): Promise<void> {
         }
       }
       mysqlReady = true;
+      lastDbError = null;
+      if (dbRetryTimer) {
+        clearInterval(dbRetryTimer);
+        dbRetryTimer = null;
+      }
       if (repaired.length > 0) {
         syncUsersToCloudDb(repaired);
       }
       console.log(`[Wilpower DB] Connected to Hostinger MySQL (${loaded} driver accounts loaded, ${repaired.length} repaired).`);
       return;
     } catch (err: any) {
-      console.error('[Wilpower DB] MySQL init failed (falling back):', err?.message || err);
+      lastDbError = String(err?.message || err || 'MySQL connection failed');
+      console.error('[Wilpower DB] MySQL init failed (falling back):', lastDbError);
+      try {
+        await mPool.end();
+      } catch {}
+      mysqlPool = null;
+      if (!dbRetryTimer) {
+        dbRetryTimer = setInterval(() => {
+          if (!mysqlReady && !pgReady) {
+            void initUserStore();
+          }
+        }, 30_000);
+      }
     }
   }
 
@@ -349,6 +368,10 @@ export function getActiveDatabaseMode(): 'mysql' | 'postgres' | 'local-json' {
   if (mysqlReady) return 'mysql';
   if (pgReady) return 'postgres';
   return 'local-json';
+}
+
+export function getLastDatabaseError(): string | null {
+  return lastDbError;
 }
 
 export function isPostgresActive(): boolean {
