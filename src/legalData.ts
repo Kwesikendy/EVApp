@@ -12,8 +12,8 @@ export interface LegalSection {
 export const LEGAL_LAST_UPDATED = 'December 2026 (Edition 5.0)';
 export const LEGAL_ENTITY_NAME = 'CHARGELINK GH LTD';
 export const LEGAL_JURISDICTION = 'Republic of Ghana';
-export const LEGAL_CONTACT_EMAIL = 'legal@chargelink.africa';
-export const LEGAL_SUPPORT_EMAIL = 'support@wilpowerevhub.com';
+export const LEGAL_CONTACT_EMAIL = 'info@wilpowerevhub.com';
+export const LEGAL_SUPPORT_EMAIL = 'info@wilpowerevhub.com';
 export const LEGAL_SUPPORT_PHONE = '+233 54 644 6521 (054 644 6521)';
 export const LEGAL_STATION_HQ = 'Opoku Bandoh Plaza, Asokwa Newroad, Eastern Bypass, Kumasi, Ashanti, Ghana';
 
@@ -137,7 +137,7 @@ export const TERMS_OF_SERVICE: LegalSection[] = [
       `b) Inherent Internet & Third-Party Risk: You expressly acknowledge that no electronic transmission, cloud infrastructure, telecom SMS network, or third-party payment gateway can be guaranteed 100% immune from sophisticated cyberattacks, zero-day vulnerabilities, force majeure events, or upstream outages. Provided ${LEGAL_ENTITY_NAME} maintains reasonable safeguards and complies with statutory breach notification duties, we shall not be liable for unauthorized access, data exposure, or service interruption caused by third-party threat actors, telecom carriers, payment processors, or compromised user devices.`,
       `c) User Security Responsibility: You are solely responsible for safeguarding your mobile device, SIM card, and one-time SMS verification codes (OTPs). Never share an OTP code with any person claiming to be support staff.`,
       `d) Aggregate Liability Cap: TO THE MAXIMUM EXTENT PERMITTED BY GHANAIAN LAW, THE TOTAL AGGREGATE LIABILITY OF ${LEGAL_ENTITY_NAME} FOR ANY CLAIM ARISING OUT OF OR RELATING TO THE PLATFORM, DATA SECURITY, OR CHARGING SERVICES SHALL NOT EXCEED THE GREATER OF (i) YOUR CURRENT AVAILABLE PREPAID WALLET BALANCE OR (ii) THE TOTAL CHARGING FEES PAID BY YOU IN THE THREE (3) MONTHS IMMEDIATELY PRECEDING THE EVENT GIVING RISE TO THE CLAIM. IN NO EVENT SHALL WE BE LIABLE FOR INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, OR LOST-PROFIT DAMAGES.`,
-      `e) Direct Support & Legal Notices: Contact Wilpower Support at ${LEGAL_SUPPORT_EMAIL} or WhatsApp/Call ${LEGAL_SUPPORT_PHONE}, or send legal notices to ${LEGAL_CONTACT_EMAIL}.`
+      `e) Direct Support & Legal Notices: Contact Wilpower Support at ${LEGAL_SUPPORT_EMAIL} or WhatsApp/Call ${LEGAL_SUPPORT_PHONE}.`
     ]
   }
 ];
@@ -205,7 +205,7 @@ export const PRIVACY_POLICY: LegalSection[] = [
       `b) Request correction of inaccurate, outdated, or incomplete vehicle or profile information.`,
       `c) Request deletion of your account and personal data at https://wilpowerevhub.com/delete-account (subject to mandatory legal retention requirements for financial audits).`,
       `d) Lodge a complaint with the Data Protection Commission (DPC) of Ghana if you believe your data privacy rights have been infringed.`,
-      `For support or data privacy inquiries, contact Wilpower Support at ${LEGAL_SUPPORT_EMAIL} or WhatsApp/Call ${LEGAL_SUPPORT_PHONE}, our Data Protection Officer at ${LEGAL_CONTACT_EMAIL}, or visit our registered station office at ${LEGAL_STATION_HQ}.`
+      `For support or data privacy inquiries, email us at ${LEGAL_SUPPORT_EMAIL}, WhatsApp/Call ${LEGAL_SUPPORT_PHONE}, or visit our registered station office at ${LEGAL_STATION_HQ}.`
     ]
   }
 ];

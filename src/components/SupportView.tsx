@@ -13,9 +13,8 @@ import {
   Phone,
   RefreshCw,
   Send,
-  ShieldCheck,
 } from 'lucide-react';
-import { LEGAL_CONTACT_EMAIL, LEGAL_ENTITY_NAME, LEGAL_STATION_HQ } from '../legalData';
+import { LEGAL_ENTITY_NAME, LEGAL_STATION_HQ } from '../legalData';
 
 export interface SupportMessage {
   id: string;
@@ -47,7 +46,7 @@ interface SupportViewProps {
   onUnreadCountChange?: (count: number) => void;
 }
 
-const SUPPORT_EMAIL = 'support@wilpowerevhub.com';
+const SUPPORT_EMAIL = 'info@wilpowerevhub.com';
 const SUPPORT_PHONE_LOCAL = '054 644 6521';
 const SUPPORT_PHONE_INTL = '+233546446521';
 const SUPPORT_WHATSAPP_URL =
@@ -177,7 +176,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
       setMessage('');
       setFormSuccess(`Ticket ${created.id} submitted. Our support team will reply right here.`);
     } catch {
-      setFormError('Network error sending ticket. You can also email support@wilpowerevhub.com.');
+      setFormError('Network error sending ticket. You can also email info@wilpowerevhub.com or call 054 644 6521.');
     } finally {
       setSubmitting(false);
     }
@@ -292,42 +291,20 @@ export const SupportView: React.FC<SupportViewProps> = ({
             <Mail size={18} />
           </div>
           <div className="wp-support-contact-body">
-            <span className="wp-kicker">DIRECT SUPPORT EMAIL</span>
+            <span className="wp-kicker">COMPANY EMAIL</span>
             <a href={`mailto:${SUPPORT_EMAIL}?subject=Wilpower%20EV%20Support%20Request`} className="wp-support-link">
               {SUPPORT_EMAIL}
             </a>
-            <small>Charging sessions, wallet top-ups, and driver account help.</small>
+            <small>Charging sessions, wallet top-ups, partnerships, and account help.</small>
           </div>
           <button
             type="button"
             className="wp-support-copy-btn"
             onClick={() => copyValue('support', SUPPORT_EMAIL)}
-            title="Copy support email"
+            title="Copy company email"
           >
             {copiedKey === 'support' ? <Check size={14} /> : <Copy size={14} />}
             <span>{copiedKey === 'support' ? 'Copied' : 'Copy'}</span>
-          </button>
-        </div>
-
-        <div className="wp-support-contact-card">
-          <div className="wp-support-contact-icon">
-            <ShieldCheck size={18} />
-          </div>
-          <div className="wp-support-contact-body">
-            <span className="wp-kicker">CORPORATE & LEGAL DESK</span>
-            <a href={`mailto:${LEGAL_CONTACT_EMAIL}?subject=ChargeLink%20GH%20Inquiry`} className="wp-support-link">
-              {LEGAL_CONTACT_EMAIL}
-            </a>
-            <small>{LEGAL_ENTITY_NAME} · Privacy, compliance, and fleet partnerships.</small>
-          </div>
-          <button
-            type="button"
-            className="wp-support-copy-btn"
-            onClick={() => copyValue('legal', LEGAL_CONTACT_EMAIL)}
-            title="Copy legal email"
-          >
-            {copiedKey === 'legal' ? <Check size={14} /> : <Copy size={14} />}
-            <span>{copiedKey === 'legal' ? 'Copied' : 'Copy'}</span>
           </button>
         </div>
 

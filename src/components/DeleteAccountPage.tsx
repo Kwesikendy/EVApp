@@ -36,12 +36,12 @@ export function DeleteAccountPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
-        setError(data.error || 'Could not submit your deletion request. Please email support@wilpowerevhub.com.');
+        setError(data.error || 'Could not submit your deletion request. Please email info@wilpowerevhub.com.');
         return;
       }
       setSubmittedRef(data.reference || `DEL-${Date.now().toString(36).toUpperCase()}`);
     } catch {
-      setError('Network error submitting request. You may also email support@wilpowerevhub.com directly.');
+      setError('Network error submitting request. You may also email info@wilpowerevhub.com directly.');
     } finally {
       setSubmitting(false);
     }
@@ -325,8 +325,8 @@ export function DeleteAccountPage() {
 
           <p style={{ marginTop: 22, paddingTop: 16, borderTop: '1px solid rgba(207,239,200,0.08)', color: '#7f9984', fontSize: 12, lineHeight: 1.6 }}>
             You can also request account deletion directly by emailing{' '}
-            <a href="mailto:support@wilpowerevhub.com" style={{ color: '#bdf22e' }}>
-              support@wilpowerevhub.com
+            <a href="mailto:info@wilpowerevhub.com" style={{ color: '#bdf22e' }}>
+              info@wilpowerevhub.com
             </a>{' '}
             with the subject line <strong>&ldquo;Wilpower Account Deletion&rdquo;</strong> and your registered phone number.
           </p>
