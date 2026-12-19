@@ -32,6 +32,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { StationQrStickers } from './StationQrStickers';
 
 type AdminView = 'dashboard' | 'stations' | 'customers' | 'support' | 'sessions' | 'diagnostics' | 'security';
 
@@ -1033,6 +1034,8 @@ export function WilpowerAdmin() {
                   </div>
                 </div>
               </div>
+
+              <StationQrStickers stations={stations} />
             </section>
           )}
 

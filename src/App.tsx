@@ -21,6 +21,11 @@ function readStoredUser() {
 }
 
 export default function App() {
+  if (typeof window !== 'undefined' && /[?&](?:scan|stationId)=/i.test(window.location.search)) {
+    try {
+      sessionStorage.setItem('wilpower_pending_scan', window.location.search);
+    } catch {}
+  }
   if (/(^|\/)privacy(?:-policy)?(?:\/|$)/.test(window.location.pathname)) {
     return <PrivacyPolicyPage />;
   }

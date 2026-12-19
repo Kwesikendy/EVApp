@@ -9,6 +9,7 @@ import {
   MapPin,
   Navigation,
   Plus,
+  QrCode,
   Wallet,
   Zap,
 } from 'lucide-react';
@@ -49,6 +50,7 @@ export interface MapHomeViewProps {
   onStartCharging: (station: any, connectorId: number) => void;
   onOpenNavigation: (station: any) => void;
   onOpenTopup: () => void;
+  onOpenQrScanner?: () => void;
 }
 
 function formatDistance(meters: number) {
@@ -76,6 +78,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
   onStartCharging,
   onOpenNavigation,
   onOpenTopup,
+  onOpenQrScanner,
 }) => {
   const mapElRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -356,6 +359,17 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
               <span>Go to Charging Stations</span>
               <ArrowRight size={16} />
             </button>
+            {onOpenQrScanner && (
+              <button
+                type="button"
+                className="wp-outline-button wp-maphome-qrbtn"
+                onClick={onOpenQrScanner}
+                title="Scan charger QR sticker"
+              >
+                <QrCode size={16} />
+                <span>Scan QR</span>
+              </button>
+            )}
             <button
               type="button"
               className="wp-outline-button wp-maphome-navbtn"

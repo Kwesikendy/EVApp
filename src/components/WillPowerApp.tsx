@@ -31,6 +31,7 @@ import {
   Phone,
   Play,
   Plus,
+  QrCode,
   Radio,
   RefreshCw,
   Search,
@@ -55,6 +56,8 @@ import { MastercardLogo, MtnMomoLogo, TelecelLogo } from './PaymentLogos';
 import { NavigationView } from './NavigationView';
 import { MapHomeView } from './MapHomeView';
 import { SupportView } from './SupportView';
+import { QrScannerModal } from './QrScannerModal';
+import { parseChargerQrPayload, type ParsedChargerQr } from '../utils/qrCharger';
 
 type View = 'home' | 'discover' | 'charging' | 'wallet' | 'support' | 'operator';
 type AuthStep = 'entry' | 'otp';
@@ -338,7 +341,35 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [view, setView] = useState<View>('discover');
   const [unreadSupportCount, setUnreadSupportCount] = useState(0);
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
+  const [pendingQrScan, setPendingQrScan] = useState<ParsedChargerQr | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Deep-link Scan-to-Charge handler: https://wilpowerevhub.com/?scan=CL-KSI-001&outlet=1
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let rawSearch = window.location.search;
+    if (!/[?&](?:scan|stationId)=/i.test(rawSearch)) {
+      try {
+        rawSearch = sessionStorage.getItem('wilpower_pending_scan') || '';
+      } catch {
+        rawSearch = '';
+      }
+    }
+    if (!rawSearch) return;
+    const parsed = parseChargerQrPayload(`${window.location.origin}/${rawSearch}`);
+    if (parsed) {
+      setPendingQrScan(parsed);
+      setQrScannerOpen(true);
+      try {
+        sessionStorage.removeItem('wilpower_pending_scan');
+      } catch {}
+      if (/[?&](?:scan|stationId)=/i.test(window.location.search)) {
+        const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+        window.history.replaceState({}, '', cleanUrl);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     const phone = driver?.phoneNumber;
@@ -1420,6 +1451,18 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 </div>
               )}
             </div>
+            <button
+              type="button"
+              className="wp-icon-button wp-scan-topbar-btn"
+              onClick={() => {
+                setPendingQrScan(null);
+                setQrScannerOpen(true);
+              }}
+              title="Scan charger QR code"
+              aria-label="Scan charger QR code"
+            >
+              <QrCode size={15} />
+            </button>
             <button type="button" className="wp-icon-button" onClick={openProfileModal} title="Driver profile and vehicle settings">
               <User size={15} />
             </button>
@@ -1608,6 +1651,10 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
               onStartCharging={(st, cid) => startCharging(st, cid)}
               onOpenNavigation={(st) => openStationDirections(st)}
               onOpenTopup={() => setTopupOpen(true)}
+              onOpenQrScanner={() => {
+                setPendingQrScan(null);
+                setQrScannerOpen(true);
+              }}
             />
           )}
 
@@ -1626,9 +1673,24 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   <p>
                     {activeSession
                       ? `Active session on ${activeStationObj?.name || activeSession.stationId} (${activeSession.connectorLabel || `Outlet ${activeSession.connectorId}`}).`
-                      : 'View both Greenwood Event Center stations, live availability, and choose which charger to use.'}
+                      : 'View both Greenwood Event Center stations, live availability, or scan a charger QR sticker.'}
                   </p>
                 </div>
+                {!activeSession && (
+                  <div className="wp-page-header-side">
+                    <button
+                      type="button"
+                      className="wp-primary-button"
+                      onClick={() => {
+                        setPendingQrScan(null);
+                        setQrScannerOpen(true);
+                      }}
+                    >
+                      <QrCode size={16} />
+                      <span>Scan Charger QR</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {activeSession ? (
@@ -2037,6 +2099,24 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
           })}
         </nav>
       </div>
+
+      <QrScannerModal
+        open={qrScannerOpen}
+        initialScan={pendingQrScan}
+        stations={stations}
+        walletBalance={wallet.availableBalance}
+        onClose={() => {
+          setQrScannerOpen(false);
+          setPendingQrScan(null);
+        }}
+        onStartCharging={(st, cid) => {
+          const fullStation = stations.find((s) => s.id === st.id || s.stationId === st.stationId) || selectedStation;
+          setSelectedStationId(fullStation.id);
+          setSelectedConnectorId(cid);
+          void startCharging(fullStation, cid);
+        }}
+        onOpenTopup={() => setTopupOpen(true)}
+      />
 
       {topupOpen && (
         <div className="wp-modal-scrim" role="dialog" aria-modal="true">
