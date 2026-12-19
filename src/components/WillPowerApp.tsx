@@ -20,6 +20,7 @@ import {
   KeyRound,
   Layers,
   LayoutGrid,
+  LifeBuoy,
   LocateFixed,
   Lock,
   LogOut,
@@ -53,8 +54,9 @@ import {
 import { MastercardLogo, MtnMomoLogo, TelecelLogo } from './PaymentLogos';
 import { NavigationView } from './NavigationView';
 import { MapHomeView } from './MapHomeView';
+import { SupportView } from './SupportView';
 
-type View = 'home' | 'discover' | 'charging' | 'wallet' | 'operator';
+type View = 'home' | 'discover' | 'charging' | 'wallet' | 'support' | 'operator';
 type AuthStep = 'entry' | 'otp';
 type AccountType = 'personal' | 'fleet' | 'operator';
 type MomoChannel = 'MTN' | 'TELECEL' | 'CARD';
@@ -321,7 +323,31 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
   const [theme, setTheme] = useState<ThemeMode>(() => loadSavedTheme());
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [view, setView] = useState<View>('discover');
+  const [unreadSupportCount, setUnreadSupportCount] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    const phone = driver?.phoneNumber;
+    if (!phone) return;
+    let active = true;
+    const pollUnread = async () => {
+      try {
+        const res = await fetch(`/api/support/tickets?phoneNumber=${encodeURIComponent(phone)}`);
+        if (!res.ok || !active) return;
+        const data = await res.json();
+        const list = Array.isArray(data?.tickets) ? data.tickets : [];
+        setUnreadSupportCount(list.filter((t: any) => t.hasUnreadAdminReply).length);
+      } catch {
+        // ignore transient network errors
+      }
+    };
+    void pollUnread();
+    const id = window.setInterval(pollUnread, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [driver?.phoneNumber]);
   const [operatorMode, setOperatorMode] = useState<'real' | 'simulator'>('real');
   const [stations, setStations] = useState<Station[]>([defaultStation]);
   const [selectedStationId, setSelectedStationId] = useState<string>(defaultStation.id);
@@ -1229,6 +1255,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
     { id: 'discover', label: 'Map', icon: MapPin },
     { id: 'charging', label: 'Charging', icon: BatteryCharging },
     { id: 'wallet', label: 'Wallet', icon: Wallet },
+    { id: 'support', label: 'Support', icon: LifeBuoy },
     { id: 'home', label: 'Overview', icon: LayoutGrid },
   ];
 
@@ -1285,6 +1312,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 <Icon size={17} />
                 <span>{item.label}</span>
                 {item.id === 'charging' && activeSession && <em className="wp-nav-dot" />}
+                {item.id === 'support' && unreadSupportCount > 0 && <em className="wp-nav-dot" />}
               </button>
             );
           })}
@@ -1888,6 +1916,15 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
             </section>
           )}
 
+          {view === 'support' && (
+            <SupportView
+              driverPhone={driver?.phoneNumber || ''}
+              driverName={driver?.displayName || 'Wilpower Driver'}
+              driverEmail={driver?.email}
+              onUnreadCountChange={(count) => setUnreadSupportCount(count)}
+            />
+          )}
+
         </main>
 
         <nav className="wp-mobile-nav" aria-label="Primary navigation">
@@ -1900,7 +1937,15 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 className={view === item.id ? 'is-active' : ''}
                 onClick={() => setView(item.id)}
               >
-                <Icon size={17} />
+                <span style={{ position: 'relative', display: 'inline-flex' }}>
+                  <Icon size={17} />
+                  {item.id === 'support' && unreadSupportCount > 0 && (
+                    <em
+                      className="wp-nav-dot"
+                      style={{ position: 'absolute', top: -2, right: -4, width: 7, height: 7 }}
+                    />
+                  )}
+                </span>
                 <span>{item.label.split(' ')[0]}</span>
               </button>
             );

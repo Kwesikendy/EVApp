@@ -14,10 +14,13 @@ import {
   Lock,
   LogOut,
   MapPin,
+  Mail,
   Menu,
+  MessageSquare,
   Plus,
   Radio,
   RefreshCw,
+  Send,
   Server,
   ShieldCheck,
   Terminal,
@@ -30,7 +33,10 @@ import {
   Zap,
 } from 'lucide-react';
 
-type AdminView = 'dashboard' | 'stations' | 'customers' | 'sessions' | 'diagnostics' | 'security';
+type AdminView = 'dashboard' | 'stations' | 'customers' | 'support' | 'sessions' | 'diagnostics' | 'security';
+
+interface AdminSupportMessage { id: string; sender: 'driver' | 'admin'; senderName: string; body: string; createdAt: string; }
+interface AdminSupportTicket { id: string; driverPhone: string; driverName: string; driverEmail?: string; category: string; subject: string; status: 'open' | 'answered' | 'resolved'; messages: AdminSupportMessage[]; hasUnreadAdminReply: boolean; hasUnreadDriverReply: boolean; createdAt: string; updatedAt: string; }
 
 interface CustomerTransaction { id: string; timestamp: string; amount: number; type: string; status: string; provider: string; reference: string; description: string; }
 interface CustomerAccount { id: string; phoneNumber: string; displayName: string; email?: string; walletBalance: number; heldEscrow: number; customTariffPerKwh?: number; chargingCount: number; totalSpentGhs: number; registeredVehicles: Array<{ id: string; make: string; model: string; licensePlate: string; connectorType: string }>; transactions: CustomerTransaction[]; createdAt: string; updatedAt: string; }
@@ -123,6 +129,12 @@ export function WilpowerAdmin() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passwordBusy, setPasswordBusy] = useState(false);
+  const [supportTickets, setSupportTickets] = useState<AdminSupportTicket[]>([]);
+  const [ticketFilter, setTicketFilter] = useState<'all' | 'open' | 'answered' | 'resolved'>('all');
+  const [ticketSearch, setTicketSearch] = useState('');
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
+  const [adminReplyText, setAdminReplyText] = useState('');
+  const [replyBusy, setReplyBusy] = useState(false);
 
   const wsPrimaryUrl = `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ocpp/1.6/CL-KSI-001`;
 
@@ -154,11 +166,12 @@ export function WilpowerAdmin() {
     if (!admin) return;
     setRefreshing(true);
     try {
-      const [overviewRes, stationsRes, logsRes, customersRes] = await Promise.all([
+      const [overviewRes, stationsRes, logsRes, customersRes, ticketsRes] = await Promise.all([
         fetch('/api/admin/overview', { credentials: 'include' }),
         fetch('/api/admin/stations', { credentials: 'include' }),
         fetch('/api/admin/ocpp/logs', { credentials: 'include' }),
         fetch('/api/admin/customers', { credentials: 'include' }),
+        fetch('/api/admin/support/tickets', { credentials: 'include' }),
       ]);
       if (overviewRes.status === 401) {
         setAdmin(null);
@@ -185,6 +198,10 @@ export function WilpowerAdmin() {
       if (logsRes.ok) {
         const nextLogs = await logsRes.json();
         setLogs(Array.isArray(nextLogs) ? nextLogs.slice(0, 20) : []);
+      }
+      if (ticketsRes.ok) {
+        const payload = await ticketsRes.json();
+        setSupportTickets(Array.isArray(payload?.tickets) ? payload.tickets : []);
       }
     } catch {
       setNotice('Live CSMS telemetry is temporarily unreachable.');
@@ -421,16 +438,91 @@ export function WilpowerAdmin() {
     return customers.find((c) => c.phoneNumber === selectedCustomerPhone) || filteredCustomers[0] || customers[0];
   }, [customers, filteredCustomers, selectedCustomerPhone]);
 
+  const filteredTickets = useMemo(() => {
+    const q = ticketSearch.trim().toLowerCase();
+    return supportTickets.filter((t) => {
+      if (ticketFilter !== 'all' && t.status !== ticketFilter) return false;
+      if (!q) return true;
+      return (
+        t.id.toLowerCase().includes(q) ||
+        (t.driverName || '').toLowerCase().includes(q) ||
+        (t.driverPhone || '').toLowerCase().includes(q) ||
+        (t.subject || '').toLowerCase().includes(q) ||
+        (t.category || '').toLowerCase().includes(q)
+      );
+    });
+  }, [supportTickets, ticketFilter, ticketSearch]);
+
+  const selectedTicket = useMemo(() => {
+    if (!supportTickets.length) return null;
+    return supportTickets.find((t) => t.id === selectedTicketId) || filteredTickets[0] || supportTickets[0];
+  }, [supportTickets, filteredTickets, selectedTicketId]);
+
+  const openTicketsCount = useMemo(
+    () => supportTickets.filter((t) => t.status === 'open' || t.hasUnreadDriverReply).length,
+    [supportTickets]
+  );
+
+  async function handleSendAdminReply(ticketId: string, nextStatus: 'answered' | 'resolved' = 'answered') {
+    const clean = adminReplyText.trim();
+    if (!clean || replyBusy) return;
+    setReplyBusy(true);
+    try {
+      const res = await fetch(`/api/admin/support/tickets/${encodeURIComponent(ticketId)}/reply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ message: clean, status: nextStatus }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.ticket) {
+        setSupportTickets((prev) => prev.map((t) => (t.id === ticketId ? data.ticket : t)));
+        setAdminReplyText('');
+        setNotice(`Reply sent on ticket ${ticketId}.`);
+      } else {
+        setNotice(data?.error || 'Could not send reply.');
+      }
+    } catch {
+      setNotice('Network error sending reply.');
+    } finally {
+      setReplyBusy(false);
+    }
+  }
+
+  async function handleUpdateTicketStatus(ticketId: string, nextStatus: 'open' | 'answered' | 'resolved') {
+    try {
+      const res = await fetch(`/api/admin/support/tickets/${encodeURIComponent(ticketId)}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.ticket) {
+        setSupportTickets((prev) => prev.map((t) => (t.id === ticketId ? data.ticket : t)));
+        setNotice(`Ticket ${ticketId} marked ${nextStatus}.`);
+      }
+    } catch {
+      setNotice('Could not update ticket status.');
+    }
+  }
+
   const navItems = useMemo(
     () => [
       { id: 'dashboard' as const, label: 'Dashboard', sub: 'Network overview', icon: LayoutDashboard },
       { id: 'stations' as const, label: 'Stations', sub: 'Commissioning & pricing', icon: Building2 },
       { id: 'customers' as const, label: 'Customers', sub: 'Accounts, history & rates', icon: Users },
+      {
+        id: 'support' as const,
+        label: 'Support',
+        sub: openTicketsCount > 0 ? `${openTicketsCount} awaiting reply` : 'Driver support inbox',
+        icon: MessageSquare,
+      },
       { id: 'sessions' as const, label: 'Sessions', sub: 'Live energy ledger', icon: Zap },
       { id: 'diagnostics' as const, label: 'OCPP 1.6J CSMS', sub: 'Commands & frames', icon: SlidersHorizontal },
       { id: 'security' as const, label: 'Security', sub: 'Credentials & access', icon: KeyRound },
     ],
-    []
+    [openTicketsCount]
   );
 
   if (bootstrapping) {
@@ -1343,6 +1435,199 @@ export function WilpowerAdmin() {
                       <span>{passwordBusy ? 'Rotating password...' : 'Update Admin Password'}</span>
                     </button>
                   </form>
+                </div>
+              </div>
+            </section>
+          )}
+          {view === 'support' && (
+            <section className="wa-section">
+              <div className="wa-kpis">
+                <div className="wa-kpi-card">
+                  <span>Open / Awaiting Reply</span>
+                  <strong className="is-accent">{openTicketsCount}</strong>
+                  <small>Needs operator attention</small>
+                </div>
+                <div className="wa-kpi-card">
+                  <span>Answered</span>
+                  <strong>{supportTickets.filter((t) => t.status === 'answered').length}</strong>
+                  <small>Replied by Wilpower team</small>
+                </div>
+                <div className="wa-kpi-card">
+                  <span>Resolved</span>
+                  <strong>{supportTickets.filter((t) => t.status === 'resolved').length}</strong>
+                  <small>Completed support cases</small>
+                </div>
+                <div className="wa-kpi-card">
+                  <span>Total Tickets</span>
+                  <strong>{supportTickets.length}</strong>
+                  <small>Persisted in Hostinger MySQL</small>
+                </div>
+              </div>
+
+              <div className="wa-support-split">
+                {/* Left Column: Ticket Inbox */}
+                <div className="wa-panel wa-support-inbox">
+                  <div className="wa-panel-head">
+                    <div>
+                      <h3>Driver Support Tickets</h3>
+                      <p>Select a ticket to read the conversation and send a live reply.</p>
+                    </div>
+                  </div>
+
+                  <div className="wa-support-toolbar">
+                    <div className="wa-search-box">
+                      <Search size={15} />
+                      <input
+                        type="text"
+                        value={ticketSearch}
+                        onChange={(e) => setTicketSearch(e.target.value)}
+                        placeholder="Search ticket ID, driver, phone, or subject..."
+                      />
+                    </div>
+                    <div className="wa-support-filters">
+                      {(['all', 'open', 'answered', 'resolved'] as const).map((status) => (
+                        <button
+                          key={status}
+                          type="button"
+                          className={`wa-filter-pill ${ticketFilter === status ? 'is-active' : ''}`}
+                          onClick={() => setTicketFilter(status)}
+                        >
+                          {status === 'all' ? 'All' : status[0].toUpperCase() + status.slice(1)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {filteredTickets.length === 0 ? (
+                    <div className="wa-empty">
+                      <MessageSquare size={20} />
+                      <span>No support tickets match this filter yet.</span>
+                    </div>
+                  ) : (
+                    <div className="wa-ticket-list">
+                      {filteredTickets.map((t) => {
+                        const isSelected = selectedTicket?.id === t.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            className={`wa-ticket-row ${isSelected ? 'is-selected' : ''} ${t.hasUnreadDriverReply ? 'is-unread' : ''}`}
+                            onClick={() => {
+                              setSelectedTicketId(t.id);
+                              setAdminReplyText('');
+                            }}
+                          >
+                            <div className="wa-ticket-row-top">
+                              <span className="wa-ticket-id">
+                                {t.hasUnreadDriverReply && <i className="wa-unread-dot" />}
+                                {t.id}
+                              </span>
+                              <span className={`wa-ticket-badge is-${t.status}`}>{t.status}</span>
+                            </div>
+                            <strong>{t.subject}</strong>
+                            <small>
+                              {t.driverName} · {t.driverPhone} · {t.category}
+                            </small>
+                            <span className="wa-ticket-date">
+                              {new Date(t.updatedAt).toLocaleString()}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Right Column: Ticket Thread & Admin Reply Composer */}
+                <div className="wa-panel wa-support-detail">
+                  {!selectedTicket ? (
+                    <div className="wa-empty">
+                      <MessageSquare size={24} />
+                      <span>Select a support ticket on the left to inspect and reply.</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="wa-support-detail-head">
+                        <div>
+                          <span className="wa-ticket-id">
+                            {selectedTicket.id} · {selectedTicket.category}
+                          </span>
+                          <h3>{selectedTicket.subject}</h3>
+                          <p>
+                            {selectedTicket.driverName} · <strong>{selectedTicket.driverPhone}</strong>
+                            {selectedTicket.driverEmail ? (
+                              <>
+                                {' '}
+                                ·{' '}
+                                <a href={`mailto:${selectedTicket.driverEmail}`} style={{ color: '#bdf22e' }}>
+                                  <Mail size={12} style={{ display: 'inline', verticalAlign: '-2px' }} />{' '}
+                                  {selectedTicket.driverEmail}
+                                </a>
+                              </>
+                            ) : null}
+                          </p>
+                        </div>
+
+                        <div className="wa-status-actions">
+                          {(['open', 'answered', 'resolved'] as const).map((st) => (
+                            <button
+                              key={st}
+                              type="button"
+                              className={`wa-filter-pill ${selectedTicket.status === st ? 'is-active' : ''}`}
+                              onClick={() => handleUpdateTicketStatus(selectedTicket.id, st)}
+                            >
+                              {st[0].toUpperCase() + st.slice(1)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="wa-support-thread">
+                        {selectedTicket.messages.map((m) => (
+                          <div key={m.id} className={`wa-support-bubble is-${m.sender}`}>
+                            <div className="wa-support-bubble-head">
+                              <strong>
+                                {m.sender === 'admin' ? `${m.senderName} (Admin)` : `${m.senderName} (Driver)`}
+                              </strong>
+                              <span>{new Date(m.createdAt).toLocaleString()}</span>
+                            </div>
+                            <p>{m.body}</p>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="wa-reply-composer">
+                        <label htmlFor="wa-admin-reply">Reply to {selectedTicket.driverName}</label>
+                        <textarea
+                          id="wa-admin-reply"
+                          rows={3}
+                          value={adminReplyText}
+                          onChange={(e) => setAdminReplyText(e.target.value)}
+                          placeholder="Write your response — the driver will see it immediately in their Help & Support tab."
+                        />
+                        <div className="wa-reply-buttons">
+                          <button
+                            type="button"
+                            className="wa-primary-button"
+                            disabled={replyBusy || !adminReplyText.trim()}
+                            onClick={() => handleSendAdminReply(selectedTicket.id, 'answered')}
+                          >
+                            <Send size={15} />
+                            <span>{replyBusy ? 'Sending...' : 'Send Reply'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="wa-secondary-button"
+                            disabled={replyBusy || !adminReplyText.trim()}
+                            onClick={() => handleSendAdminReply(selectedTicket.id, 'resolved')}
+                          >
+                            <CheckCircle2 size={15} />
+                            <span>Reply & Mark Resolved</span>
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             </section>

@@ -31,6 +31,17 @@ import {
 } from './server/auth';
 import { initiateMomoPayment, confirmMomoPayment, handleMomoWebhook } from './server/momo';
 import {
+  initSupportStore,
+  createSupportTicket,
+  getDriverTickets,
+  getAllSupportTickets,
+  addDriverFollowUp,
+  markDriverReadTicket,
+  addAdminReply,
+  updateTicketStatus,
+  type TicketStatus,
+} from './server/support';
+import {
   initializePaystackTransaction,
   isPaystackSignatureValid,
   settlePaystackTransaction,
@@ -893,6 +904,129 @@ app.put('/api/admin/customers/:phone/tariff', requireAdminRole('super_admin', 'n
     return;
   }
   res.json({ success: true, customer: updated });
+});
+
+// --- SUPPORT TICKETING SYSTEM (DRIVER + ADMIN TWO-WAY REPLIES) ---
+app.get('/api/support/tickets', (req, res) => {
+  const phone = typeof req.query.phoneNumber === 'string'
+    ? req.query.phoneNumber.trim()
+    : typeof req.query.phone === 'string'
+    ? req.query.phone.trim()
+    : '';
+  if (!phone) {
+    res.status(400).json({ error: 'Registered phone number is required.' });
+    return;
+  }
+  const tickets = getDriverTickets(phone);
+  res.json({ tickets });
+});
+
+app.post('/api/support/tickets', (req, res) => {
+  const { phoneNumber, driverName, driverEmail, category, subject, message } = req.body || {};
+  const rawPhone = typeof phoneNumber === 'string' ? phoneNumber.trim() : '';
+  const cleanSubject = typeof subject === 'string' ? subject.trim() : '';
+  const cleanMessage = typeof message === 'string' ? message.trim() : '';
+  if (!rawPhone) {
+    res.status(400).json({ error: 'Please sign in with your phone number to submit a ticket.' });
+    return;
+  }
+  if (!cleanSubject || cleanSubject.length < 3) {
+    res.status(400).json({ error: 'Please enter a short subject for your support ticket.' });
+    return;
+  }
+  if (!cleanMessage || cleanMessage.length < 5) {
+    res.status(400).json({ error: 'Please describe your issue so our team can assist you.' });
+    return;
+  }
+  const profile = getUserProfile(rawPhone);
+  const ticket = createSupportTicket({
+    driverPhone: rawPhone,
+    driverName: driverName || profile?.displayName || 'Wilpower Driver',
+    driverEmail: driverEmail || profile?.email || undefined,
+    category,
+    subject: cleanSubject,
+    message: cleanMessage,
+  });
+  res.status(201).json({ success: true, ticket });
+});
+
+app.post('/api/support/tickets/:id/reply', (req, res) => {
+  const { phoneNumber, driverName, message } = req.body || {};
+  const rawPhone = typeof phoneNumber === 'string' ? phoneNumber.trim() : '';
+  const cleanMessage = typeof message === 'string' ? message.trim() : '';
+  if (!rawPhone || !cleanMessage) {
+    res.status(400).json({ error: 'Phone number and reply message are required.' });
+    return;
+  }
+  const updated = addDriverFollowUp(req.params.id, rawPhone, driverName || '', cleanMessage);
+  if (!updated) {
+    res.status(404).json({ error: 'Support ticket not found for this account.' });
+    return;
+  }
+  res.json({ success: true, ticket: updated });
+});
+
+app.post('/api/support/tickets/:id/read', (req, res) => {
+  const rawPhone = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber.trim() : '';
+  if (!rawPhone) {
+    res.status(400).json({ error: 'Phone number is required.' });
+    return;
+  }
+  const updated = markDriverReadTicket(req.params.id, rawPhone);
+  if (!updated) {
+    res.status(404).json({ error: 'Support ticket not found.' });
+    return;
+  }
+  res.json({ success: true, ticket: updated });
+});
+
+app.get('/api/admin/support/tickets', requireAdmin, (_req, res) => {
+  const tickets = getAllSupportTickets();
+  res.json({
+    tickets,
+    summary: {
+      total: tickets.length,
+      open: tickets.filter((t) => t.status === 'open').length,
+      answered: tickets.filter((t) => t.status === 'answered').length,
+      resolved: tickets.filter((t) => t.status === 'resolved').length,
+      unread: tickets.filter((t) => t.hasUnreadDriverReply).length,
+    },
+  });
+});
+
+app.post('/api/admin/support/tickets/:id/reply', requireAdmin, (req, res) => {
+  const admin = (req as any).admin;
+  const cleanMessage = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  const nextStatus = (req.body?.status === 'resolved' ? 'resolved' : 'answered') as TicketStatus;
+  if (!cleanMessage) {
+    res.status(400).json({ error: 'Reply message cannot be empty.' });
+    return;
+  }
+  const updated = addAdminReply(
+    req.params.id,
+    admin?.displayName || 'Wilpower Support',
+    cleanMessage,
+    nextStatus
+  );
+  if (!updated) {
+    res.status(404).json({ error: 'Support ticket not found.' });
+    return;
+  }
+  res.json({ success: true, ticket: updated });
+});
+
+app.patch('/api/admin/support/tickets/:id/status', requireAdmin, (req, res) => {
+  const status = req.body?.status as TicketStatus;
+  if (!['open', 'answered', 'resolved'].includes(status)) {
+    res.status(400).json({ error: 'Status must be open, answered, or resolved.' });
+    return;
+  }
+  const updated = updateTicketStatus(req.params.id, status);
+  if (!updated) {
+    res.status(404).json({ error: 'Support ticket not found.' });
+    return;
+  }
+  res.json({ success: true, ticket: updated });
 });
 
 app.get('/api/admin/ocpp/logs', requireAdmin, (_req, res) => {
@@ -2083,6 +2217,7 @@ app.put('/api/user/profile', (req, res) => {
 // --- VITE & SERVER STARTUP (WITH NATIVE RFC 6455 OCPP 1.6J WEBSOCKET INGRESS) ---
 async function startServer() {
   await initUserStore();
+  await initSupportStore();
   const httpServer = http.createServer(app);
 
   // Attach native OCPP 1.6J WebSocket server before Vite HMR so /ocpp/1.6/:chargeBoxId upgrades cleanly

@@ -4,8 +4,8 @@ import { createRequire } from 'module'; const require = createRequire(import.met
 import "dotenv/config";
 import http from "http";
 import express from "express";
-import path3 from "path";
-import fs3 from "fs";
+import path4 from "path";
+import fs4 from "fs";
 
 // server/auth.ts
 import { Pool } from "pg";
@@ -922,6 +922,349 @@ function handleMomoWebhook(payload) {
   return { success: false, message: `Payment status ${status} does not require crediting.` };
 }
 
+// server/support.ts
+import fs2 from "fs";
+import os2 from "os";
+import path2 from "path";
+import { Pool as Pool2 } from "pg";
+import mysql2 from "mysql2/promise";
+var VALID_CATEGORIES = [
+  "Charging Issue",
+  "Wallet & Payment",
+  "Account & App",
+  "Station Hardware",
+  "General Inquiry"
+];
+var DATA_DIR2 = process.env.VERCEL ? path2.join("/tmp", "xcharge-data") : process.cwd().includes("hbuilds") ? path2.join(os2.homedir(), ".wilpower-data") : path2.join(process.cwd(), "data");
+var TICKETS_FILE = path2.join(DATA_DIR2, "support-tickets.json");
+var TICKETS_DB = /* @__PURE__ */ new Map();
+function cleanEnv2(val) {
+  return (val || "").replace(/^["']|["']$/g, "").trim();
+}
+var mysqlPool2 = null;
+var mysqlReady2 = false;
+var pgPool2 = null;
+var pgReady2 = false;
+var retryTimer = null;
+function ensureMysqlPool2() {
+  const url = cleanEnv2(process.env.DATABASE_URL);
+  const host = cleanEnv2(process.env.MYSQL_HOST);
+  const user = cleanEnv2(process.env.MYSQL_USER);
+  const password = cleanEnv2(process.env.MYSQL_PASSWORD);
+  const database = cleanEnv2(process.env.MYSQL_DATABASE);
+  const port = Number(cleanEnv2(process.env.MYSQL_PORT) || "3306");
+  if (url && /^mysql:\/\//i.test(url)) {
+    if (!mysqlPool2) {
+      mysqlPool2 = mysql2.createPool({ uri: url, waitForConnections: true, connectionLimit: 4 });
+    }
+    return mysqlPool2;
+  }
+  if (host && user && database) {
+    if (!mysqlPool2) {
+      mysqlPool2 = mysql2.createPool({
+        host,
+        port: Number.isFinite(port) ? port : 3306,
+        user,
+        password,
+        database,
+        waitForConnections: true,
+        connectionLimit: 4
+      });
+    }
+    return mysqlPool2;
+  }
+  return null;
+}
+function ensurePgPool2() {
+  const url = cleanEnv2(process.env.DATABASE_URL);
+  if (!url || !/^postgres(ql)?:\/\//i.test(url)) return null;
+  if (!pgPool2) {
+    pgPool2 = new Pool2({
+      connectionString: url,
+      ssl: url.includes("localhost") || url.includes("127.0.0.1") ? false : { rejectUnauthorized: false },
+      max: 4,
+      idleTimeoutMillis: 3e4
+    });
+    pgPool2.on("error", (err) => {
+      console.error("[Wilpower Support DB] Postgres pool error:", err.message);
+    });
+  }
+  return pgPool2;
+}
+function loadTicketsFromDisk() {
+  try {
+    if (!fs2.existsSync(TICKETS_FILE)) return;
+    const raw = fs2.readFileSync(TICKETS_FILE, "utf-8");
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (item && item.id) {
+          TICKETS_DB.set(item.id, item);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("[Wilpower Support DB] Could not read local tickets file:", err?.message || err);
+  }
+}
+loadTicketsFromDisk();
+function saveTicketsToDisk() {
+  try {
+    if (!fs2.existsSync(DATA_DIR2)) {
+      fs2.mkdirSync(DATA_DIR2, { recursive: true });
+    }
+    const list = Array.from(TICKETS_DB.values());
+    fs2.writeFileSync(TICKETS_FILE, JSON.stringify(list, null, 2), "utf-8");
+  } catch (err) {
+    console.error("[Wilpower Support DB] Failed to persist local tickets:", err?.message || err);
+  }
+}
+function syncTicketToCloudDb(ticket) {
+  if (mysqlReady2 && mysqlPool2) {
+    const pool = mysqlPool2;
+    void (async () => {
+      try {
+        await pool.query(
+          `INSERT INTO wilpower_support_tickets (id, driver_phone, status, data)
+           VALUES (?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE driver_phone = VALUES(driver_phone), status = VALUES(status), data = VALUES(data), updated_at = CURRENT_TIMESTAMP`,
+          [ticket.id, ticket.driverPhone, ticket.status, JSON.stringify(ticket)]
+        );
+      } catch (err) {
+        console.error("[Wilpower Support DB] MySQL upsert failed:", ticket.id, err?.message || err);
+      }
+    })();
+    return;
+  }
+  if (pgReady2 && pgPool2) {
+    const pool = pgPool2;
+    void (async () => {
+      try {
+        await pool.query(
+          `INSERT INTO wilpower_support_tickets (id, driver_phone, status, data, updated_at)
+           VALUES ($1, $2, $3, $4::jsonb, NOW())
+           ON CONFLICT (id)
+           DO UPDATE SET driver_phone = EXCLUDED.driver_phone, status = EXCLUDED.status, data = EXCLUDED.data, updated_at = NOW()`,
+          [ticket.id, ticket.driverPhone, ticket.status, JSON.stringify(ticket)]
+        );
+      } catch (err) {
+        console.error("[Wilpower Support DB] Postgres upsert failed:", ticket.id, err?.message || err);
+      }
+    })();
+  }
+}
+async function initSupportStore() {
+  const mPool = ensureMysqlPool2();
+  if (mPool) {
+    try {
+      await mPool.query(`
+        CREATE TABLE IF NOT EXISTS wilpower_support_tickets (
+          id VARCHAR(64) PRIMARY KEY,
+          driver_phone VARCHAR(32) NOT NULL,
+          status VARCHAR(24) NOT NULL DEFAULT 'open',
+          data LONGTEXT NOT NULL,
+          updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        )
+      `);
+      const [rows] = await mPool.query("SELECT id, data FROM wilpower_support_tickets");
+      let loaded = 0;
+      for (const row of rows) {
+        try {
+          const t = typeof row.data === "string" ? JSON.parse(row.data) : row.data;
+          if (t && t.id) {
+            TICKETS_DB.set(t.id, t);
+            loaded++;
+          }
+        } catch {
+        }
+      }
+      mysqlReady2 = true;
+      if (retryTimer) {
+        clearInterval(retryTimer);
+        retryTimer = null;
+      }
+      console.log(`[Wilpower Support DB] Connected to Hostinger MySQL (${loaded} support tickets loaded).`);
+      return;
+    } catch (err) {
+      console.error("[Wilpower Support DB] MySQL init failed:", err?.message || err);
+      try {
+        await mPool.end();
+      } catch {
+      }
+      mysqlPool2 = null;
+      if (!retryTimer) {
+        retryTimer = setInterval(() => {
+          if (!mysqlReady2 && !pgReady2) {
+            void initSupportStore();
+          }
+        }, 3e4);
+      }
+    }
+  }
+  const pPool = ensurePgPool2();
+  if (!pPool) return;
+  try {
+    await pPool.query(`
+      CREATE TABLE IF NOT EXISTS wilpower_support_tickets (
+        id TEXT PRIMARY KEY,
+        driver_phone TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        data JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    const result = await pPool.query("SELECT id, data FROM wilpower_support_tickets");
+    let loaded = 0;
+    for (const row of result.rows) {
+      const t = row.data;
+      if (t && t.id) {
+        TICKETS_DB.set(t.id, t);
+        loaded++;
+      }
+    }
+    pgReady2 = true;
+    console.log(`[Wilpower Support DB] Connected to Postgres (${loaded} support tickets loaded).`);
+  } catch (err) {
+    console.error("[Wilpower Support DB] Postgres init failed:", err?.message || err);
+  }
+}
+function generateTicketId() {
+  const now = /* @__PURE__ */ new Date();
+  const stamp = `${String(now.getFullYear()).slice(-2)}${String(now.getMonth() + 1).padStart(2, "0")}${String(
+    now.getDate()
+  ).padStart(2, "0")}`;
+  const rand = Math.floor(1e3 + Math.random() * 9e3);
+  return `TKT-${stamp}-${rand}`;
+}
+function createSupportTicket(params) {
+  const normalizedPhone = normalizeGhanaPhoneNumber(params.driverPhone);
+  const category = VALID_CATEGORIES.includes(params.category) ? params.category : "General Inquiry";
+  const subject = String(params.subject || "").trim().slice(0, 140);
+  const body = String(params.message || "").trim().slice(0, 2e3);
+  const driverName = String(params.driverName || "").trim().slice(0, 100) || "Wilpower Driver";
+  const driverEmail = params.driverEmail ? String(params.driverEmail).trim().slice(0, 160) : void 0;
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  let id = generateTicketId();
+  while (TICKETS_DB.has(id)) {
+    id = generateTicketId();
+  }
+  const ticket = {
+    id,
+    driverPhone: normalizedPhone,
+    driverName,
+    driverEmail,
+    category,
+    subject,
+    status: "open",
+    messages: [
+      {
+        id: `msg-${Date.now()}-${Math.floor(Math.random() * 1e3)}`,
+        sender: "driver",
+        senderName: driverName,
+        body,
+        createdAt: now
+      }
+    ],
+    hasUnreadAdminReply: false,
+    hasUnreadDriverReply: true,
+    createdAt: now,
+    updatedAt: now
+  };
+  TICKETS_DB.set(ticket.id, ticket);
+  saveTicketsToDisk();
+  syncTicketToCloudDb(ticket);
+  return ticket;
+}
+function getDriverTickets(phoneNumber) {
+  const normalized = normalizeGhanaPhoneNumber(phoneNumber);
+  return Array.from(TICKETS_DB.values()).filter((t) => t.driverPhone === normalized).sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+}
+function getAllSupportTickets() {
+  const statusWeight = { open: 0, answered: 1, resolved: 2 };
+  return Array.from(TICKETS_DB.values()).sort((a, b) => {
+    if (a.hasUnreadDriverReply !== b.hasUnreadDriverReply) {
+      return a.hasUnreadDriverReply ? -1 : 1;
+    }
+    if (statusWeight[a.status] !== statusWeight[b.status]) {
+      return statusWeight[a.status] - statusWeight[b.status];
+    }
+    return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+  });
+}
+function addDriverFollowUp(ticketId, driverPhone, driverName, body) {
+  const ticket = TICKETS_DB.get(ticketId);
+  if (!ticket) return null;
+  const normalized = normalizeGhanaPhoneNumber(driverPhone);
+  if (ticket.driverPhone !== normalized) return null;
+  const trimmed = String(body || "").trim().slice(0, 2e3);
+  if (!trimmed) return null;
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  ticket.messages.push({
+    id: `msg-${Date.now()}-${Math.floor(Math.random() * 1e3)}`,
+    sender: "driver",
+    senderName: String(driverName || ticket.driverName || "Wilpower Driver").trim().slice(0, 100),
+    body: trimmed,
+    createdAt: now
+  });
+  ticket.status = "open";
+  ticket.hasUnreadDriverReply = true;
+  ticket.hasUnreadAdminReply = false;
+  ticket.updatedAt = now;
+  TICKETS_DB.set(ticket.id, ticket);
+  saveTicketsToDisk();
+  syncTicketToCloudDb(ticket);
+  return ticket;
+}
+function markDriverReadTicket(ticketId, driverPhone) {
+  const ticket = TICKETS_DB.get(ticketId);
+  if (!ticket) return null;
+  const normalized = normalizeGhanaPhoneNumber(driverPhone);
+  if (ticket.driverPhone !== normalized) return null;
+  if (ticket.hasUnreadAdminReply) {
+    ticket.hasUnreadAdminReply = false;
+    TICKETS_DB.set(ticket.id, ticket);
+    saveTicketsToDisk();
+    syncTicketToCloudDb(ticket);
+  }
+  return ticket;
+}
+function addAdminReply(ticketId, adminName, body, nextStatus = "answered") {
+  const ticket = TICKETS_DB.get(ticketId);
+  if (!ticket) return null;
+  const trimmed = String(body || "").trim().slice(0, 2e3);
+  if (!trimmed) return null;
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  ticket.messages.push({
+    id: `msg-${Date.now()}-${Math.floor(Math.random() * 1e3)}`,
+    sender: "admin",
+    senderName: String(adminName || "Wilpower Support").trim().slice(0, 100),
+    body: trimmed,
+    createdAt: now
+  });
+  ticket.status = nextStatus === "resolved" ? "resolved" : "answered";
+  ticket.hasUnreadAdminReply = true;
+  ticket.hasUnreadDriverReply = false;
+  ticket.updatedAt = now;
+  TICKETS_DB.set(ticket.id, ticket);
+  saveTicketsToDisk();
+  syncTicketToCloudDb(ticket);
+  return ticket;
+}
+function updateTicketStatus(ticketId, status) {
+  const ticket = TICKETS_DB.get(ticketId);
+  if (!ticket) return null;
+  if (!["open", "answered", "resolved"].includes(status)) return null;
+  ticket.status = status;
+  if (status === "resolved") {
+    ticket.hasUnreadDriverReply = false;
+  }
+  ticket.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  TICKETS_DB.set(ticket.id, ticket);
+  saveTicketsToDisk();
+  syncTicketToCloudDb(ticket);
+  return ticket;
+}
+
 // server/paystack.ts
 import crypto2 from "crypto";
 var PAYSTACK_API_URL = "https://api.paystack.co";
@@ -941,10 +1284,10 @@ function parseMetadata(value) {
   }
   return {};
 }
-async function paystackRequest(path4, init) {
+async function paystackRequest(path5, init) {
   const key = secretKey();
   if (!key) throw new Error("PAYSTACK_SECRET_KEY is not configured on the server.");
-  const response = await fetch(`${PAYSTACK_API_URL}${path4}`, {
+  const response = await fetch(`${PAYSTACK_API_URL}${path5}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${key}`,
@@ -1054,36 +1397,36 @@ function settlePaystackTransaction(transaction) {
 
 // server/admin.ts
 import crypto3 from "crypto";
-import fs2 from "fs";
-import path2 from "path";
+import fs3 from "fs";
+import path3 from "path";
 var ADMIN_COOKIE = "wilpower_admin_session";
 var SESSION_TTL_SECONDS = 60 * 60 * 8;
 var DEFAULT_ADMIN_EMAIL = "admin@wilpower.local";
 var DEFAULT_ADMIN_PASSWORD = "WilpowerLocalAdmin!2026";
-var ADMIN_DATA_DIR = process.env.VERCEL ? path2.join("/tmp", "xcharge-data") : path2.join(process.cwd(), "data");
-var ADMIN_PASSWORD_FILE = path2.join(ADMIN_DATA_DIR, "admin-password.json");
+var ADMIN_DATA_DIR = process.env.VERCEL ? path3.join("/tmp", "xcharge-data") : path3.join(process.cwd(), "data");
+var ADMIN_PASSWORD_FILE = path3.join(ADMIN_DATA_DIR, "admin-password.json");
 function isProduction() {
   return process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
 }
 function sessionSecret() {
   return process.env.WILPOWER_ADMIN_SESSION_SECRET || process.env.OTP_SECRET || "wilpower-local-admin-session-secret-change-me";
 }
-function cleanEnv2(value, fallback) {
+function cleanEnv3(value, fallback) {
   const cleaned = (value || "").replace(/^["']|["']$/g, "").trim();
   return cleaned || fallback;
 }
 function configuredCredentials() {
   return {
-    email: cleanEnv2(process.env.WILPOWER_ADMIN_EMAIL, DEFAULT_ADMIN_EMAIL).toLowerCase(),
-    password: cleanEnv2(process.env.WILPOWER_ADMIN_PASSWORD, DEFAULT_ADMIN_PASSWORD),
-    displayName: cleanEnv2(process.env.WILPOWER_ADMIN_NAME, "Wilpower Administrator"),
-    role: cleanEnv2(process.env.WILPOWER_ADMIN_ROLE, "super_admin")
+    email: cleanEnv3(process.env.WILPOWER_ADMIN_EMAIL, DEFAULT_ADMIN_EMAIL).toLowerCase(),
+    password: cleanEnv3(process.env.WILPOWER_ADMIN_PASSWORD, DEFAULT_ADMIN_PASSWORD),
+    displayName: cleanEnv3(process.env.WILPOWER_ADMIN_NAME, "Wilpower Administrator"),
+    role: cleanEnv3(process.env.WILPOWER_ADMIN_ROLE, "super_admin")
   };
 }
 function readPasswordOverride() {
   try {
-    if (!fs2.existsSync(ADMIN_PASSWORD_FILE)) return null;
-    const value = JSON.parse(fs2.readFileSync(ADMIN_PASSWORD_FILE, "utf8"));
+    if (!fs3.existsSync(ADMIN_PASSWORD_FILE)) return null;
+    const value = JSON.parse(fs3.readFileSync(ADMIN_PASSWORD_FILE, "utf8"));
     return value?.salt && value?.hash ? value : null;
   } catch {
     return null;
@@ -1119,8 +1462,8 @@ function hasConfiguredPasswordOverride() {
 function savePasswordOverride(password) {
   const hashed = hashPassword(password);
   try {
-    if (!fs2.existsSync(ADMIN_DATA_DIR)) fs2.mkdirSync(ADMIN_DATA_DIR, { recursive: true });
-    fs2.writeFileSync(ADMIN_PASSWORD_FILE, JSON.stringify({ ...hashed, changedAt: (/* @__PURE__ */ new Date()).toISOString() }, null, 2), "utf8");
+    if (!fs3.existsSync(ADMIN_DATA_DIR)) fs3.mkdirSync(ADMIN_DATA_DIR, { recursive: true });
+    fs3.writeFileSync(ADMIN_PASSWORD_FILE, JSON.stringify({ ...hashed, changedAt: (/* @__PURE__ */ new Date()).toISOString() }, null, 2), "utf8");
     return true;
   } catch (error) {
     console.error("[Admin Auth] Could not persist password change:", error);
@@ -2625,7 +2968,7 @@ app.use((req, _res, next) => {
   }
   next();
 });
-var publicDir = path3.join(process.cwd(), "public");
+var publicDir = path4.join(process.cwd(), "public");
 app.use(express.static(publicDir));
 app.get(
   [
@@ -2635,11 +2978,11 @@ app.get(
   ],
   (_req, res) => {
     const candidateFiles = [
-      path3.join(publicDir, "electric_vehicle_charging.mp4"),
-      path3.join(publicDir, "electric vehical charging.mp4")
+      path4.join(publicDir, "electric_vehicle_charging.mp4"),
+      path4.join(publicDir, "electric vehical charging.mp4")
     ];
     for (const file of candidateFiles) {
-      if (fs3.existsSync(file)) {
+      if (fs4.existsSync(file)) {
         return res.sendFile(file);
       }
     }
@@ -2648,10 +2991,10 @@ app.get(
 );
 app.post("/api/upload-video", express.raw({ type: "*/*", limit: "100mb" }), (req, res) => {
   try {
-    const target1 = path3.join(publicDir, "electric_vehicle_charging.mp4");
-    const target2 = path3.join(publicDir, "electric vehical charging.mp4");
-    fs3.writeFileSync(target1, req.body);
-    fs3.writeFileSync(target2, req.body);
+    const target1 = path4.join(publicDir, "electric_vehicle_charging.mp4");
+    const target2 = path4.join(publicDir, "electric vehical charging.mp4");
+    fs4.writeFileSync(target1, req.body);
+    fs4.writeFileSync(target2, req.body);
     res.json({ success: true, url: "/electric_vehicle_charging.mp4" });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3338,6 +3681,117 @@ app.put("/api/admin/customers/:phone/tariff", requireAdminRole("super_admin", "n
     return;
   }
   res.json({ success: true, customer: updated });
+});
+app.get("/api/support/tickets", (req, res) => {
+  const phone = typeof req.query.phoneNumber === "string" ? req.query.phoneNumber.trim() : typeof req.query.phone === "string" ? req.query.phone.trim() : "";
+  if (!phone) {
+    res.status(400).json({ error: "Registered phone number is required." });
+    return;
+  }
+  const tickets = getDriverTickets(phone);
+  res.json({ tickets });
+});
+app.post("/api/support/tickets", (req, res) => {
+  const { phoneNumber, driverName, driverEmail, category, subject, message } = req.body || {};
+  const rawPhone = typeof phoneNumber === "string" ? phoneNumber.trim() : "";
+  const cleanSubject = typeof subject === "string" ? subject.trim() : "";
+  const cleanMessage = typeof message === "string" ? message.trim() : "";
+  if (!rawPhone) {
+    res.status(400).json({ error: "Please sign in with your phone number to submit a ticket." });
+    return;
+  }
+  if (!cleanSubject || cleanSubject.length < 3) {
+    res.status(400).json({ error: "Please enter a short subject for your support ticket." });
+    return;
+  }
+  if (!cleanMessage || cleanMessage.length < 5) {
+    res.status(400).json({ error: "Please describe your issue so our team can assist you." });
+    return;
+  }
+  const profile = getUserProfile(rawPhone);
+  const ticket = createSupportTicket({
+    driverPhone: rawPhone,
+    driverName: driverName || profile?.displayName || "Wilpower Driver",
+    driverEmail: driverEmail || profile?.email || void 0,
+    category,
+    subject: cleanSubject,
+    message: cleanMessage
+  });
+  res.status(201).json({ success: true, ticket });
+});
+app.post("/api/support/tickets/:id/reply", (req, res) => {
+  const { phoneNumber, driverName, message } = req.body || {};
+  const rawPhone = typeof phoneNumber === "string" ? phoneNumber.trim() : "";
+  const cleanMessage = typeof message === "string" ? message.trim() : "";
+  if (!rawPhone || !cleanMessage) {
+    res.status(400).json({ error: "Phone number and reply message are required." });
+    return;
+  }
+  const updated = addDriverFollowUp(req.params.id, rawPhone, driverName || "", cleanMessage);
+  if (!updated) {
+    res.status(404).json({ error: "Support ticket not found for this account." });
+    return;
+  }
+  res.json({ success: true, ticket: updated });
+});
+app.post("/api/support/tickets/:id/read", (req, res) => {
+  const rawPhone = typeof req.body?.phoneNumber === "string" ? req.body.phoneNumber.trim() : "";
+  if (!rawPhone) {
+    res.status(400).json({ error: "Phone number is required." });
+    return;
+  }
+  const updated = markDriverReadTicket(req.params.id, rawPhone);
+  if (!updated) {
+    res.status(404).json({ error: "Support ticket not found." });
+    return;
+  }
+  res.json({ success: true, ticket: updated });
+});
+app.get("/api/admin/support/tickets", requireAdmin, (_req, res) => {
+  const tickets = getAllSupportTickets();
+  res.json({
+    tickets,
+    summary: {
+      total: tickets.length,
+      open: tickets.filter((t) => t.status === "open").length,
+      answered: tickets.filter((t) => t.status === "answered").length,
+      resolved: tickets.filter((t) => t.status === "resolved").length,
+      unread: tickets.filter((t) => t.hasUnreadDriverReply).length
+    }
+  });
+});
+app.post("/api/admin/support/tickets/:id/reply", requireAdmin, (req, res) => {
+  const admin = req.admin;
+  const cleanMessage = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+  const nextStatus = req.body?.status === "resolved" ? "resolved" : "answered";
+  if (!cleanMessage) {
+    res.status(400).json({ error: "Reply message cannot be empty." });
+    return;
+  }
+  const updated = addAdminReply(
+    req.params.id,
+    admin?.displayName || "Wilpower Support",
+    cleanMessage,
+    nextStatus
+  );
+  if (!updated) {
+    res.status(404).json({ error: "Support ticket not found." });
+    return;
+  }
+  res.json({ success: true, ticket: updated });
+});
+app.patch("/api/admin/support/tickets/:id/status", requireAdmin, (req, res) => {
+  const status = req.body?.status;
+  if (!["open", "answered", "resolved"].includes(status)) {
+    res.status(400).json({ error: "Status must be open, answered, or resolved." });
+    return;
+  }
+  const updated = updateTicketStatus(req.params.id, status);
+  if (!updated) {
+    res.status(404).json({ error: "Support ticket not found." });
+    return;
+  }
+  res.json({ success: true, ticket: updated });
 });
 app.get("/api/admin/ocpp/logs", requireAdmin, (_req, res) => {
   res.json(OCPP_LOGS);
@@ -4332,6 +4786,7 @@ app.put("/api/user/profile", (req, res) => {
 });
 async function startServer() {
   await initUserStore();
+  await initSupportStore();
   const httpServer = http.createServer(app);
   attachOcpp16WebSocketServer(httpServer, ocpp16Engine);
   const isBundledProd = process.env.NODE_ENV === "production" || Boolean(process.argv[1] && /(?:^|[\\/])server\.(?:js|cjs)$/.test(process.argv[1]));
@@ -4343,19 +4798,19 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const entryDir = process.argv[1] ? path3.dirname(path3.resolve(process.argv[1])) : process.cwd();
+    const entryDir = process.argv[1] ? path4.dirname(path4.resolve(process.argv[1])) : process.cwd();
     const candidateDistPaths = [
-      path3.join(entryDir, "dist"),
-      path3.resolve(entryDir, "..", "dist"),
-      path3.resolve(entryDir, "..", "public_html"),
-      path3.resolve(entryDir, "..", "public"),
-      path3.join(process.cwd(), "dist"),
-      path3.resolve(process.cwd(), "..", "dist")
+      path4.join(entryDir, "dist"),
+      path4.resolve(entryDir, "..", "dist"),
+      path4.resolve(entryDir, "..", "public_html"),
+      path4.resolve(entryDir, "..", "public"),
+      path4.join(process.cwd(), "dist"),
+      path4.resolve(process.cwd(), "..", "dist")
     ];
-    const distPath = candidateDistPaths.find((p) => fs3.existsSync(path3.join(p, "index.html"))) || candidateDistPaths[0];
+    const distPath = candidateDistPaths.find((p) => fs4.existsSync(path4.join(p, "index.html"))) || candidateDistPaths[0];
     app.use(express.static(distPath));
     app.get("*", (_req, res) => {
-      res.sendFile(path3.join(distPath, "index.html"));
+      res.sendFile(path4.join(distPath, "index.html"));
     });
   }
   httpServer.listen(PORT, "0.0.0.0", () => {
