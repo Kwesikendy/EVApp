@@ -105,11 +105,25 @@ interface WalletTx {
   id: string;
   timestamp: string;
   amount: number;
-  type: 'TOPUP' | 'CHARGE_SETTLEMENT' | 'PREAUTH_HOLD' | 'REFUND';
-  status: 'SUCCESS' | 'PENDING' | 'FAILED';
+  type: 'TOPUP' | 'CHARGE_SETTLEMENT' | 'PREAUTH_HOLD' | 'PREAUTH_RELEASE' | 'REFUND';
+  status: 'SUCCESS' | 'RELEASED' | 'PENDING' | 'FAILED';
   provider: 'MOMO' | 'CARD';
   reference: string;
   description: string;
+  kwhDelivered?: number;
+  stationName?: string;
+}
+
+function getTxKwh(tx: WalletTx): number {
+  if (typeof tx.kwhDelivered === 'number' && Number.isFinite(tx.kwhDelivered) && tx.kwhDelivered > 0) {
+    return Number(tx.kwhDelivered.toFixed(2));
+  }
+  const m = String(tx.description || '').match(/(\d+(?:\.\d+)?)\s*kWh/i);
+  if (m) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0) return Number(val.toFixed(2));
+  }
+  return 0;
 }
 
 interface WalletState {
@@ -1844,6 +1858,77 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   })}
                 </div>
               )}
+
+              {/* Driver Charging History & Total kWh Summary */}
+              {(() => {
+                const chargingHistory = (wallet.transactions || []).filter(
+                  (tx) => tx.type === 'CHARGE_SETTLEMENT'
+                );
+                const totalKwh = chargingHistory.reduce((sum, tx) => sum + getTxKwh(tx), 0);
+                const totalSpent = chargingHistory.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+                return (
+                  <div className="wp-history-section">
+                    <div className="wp-history-head">
+                      <div>
+                        <span className="wp-kicker">DRIVER ENERGY LEDGER</span>
+                        <h2>Charging History</h2>
+                      </div>
+                      <div className="wp-history-kpis">
+                        <div className="wp-history-kpi">
+                          <strong className="is-lime">{totalKwh.toFixed(2)} kWh</strong>
+                          <span>Total Charged</span>
+                        </div>
+                        <div className="wp-history-kpi">
+                          <strong>{chargingHistory.length}</strong>
+                          <span>Sessions</span>
+                        </div>
+                        <div className="wp-history-kpi">
+                          <strong>{formatGhs(totalSpent)}</strong>
+                          <span>Total Spent</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {chargingHistory.length === 0 ? (
+                      <div className="wp-history-empty">
+                        <BatteryCharging size={20} />
+                        <strong>No completed charging sessions yet</strong>
+                        <span>Your past sessions, kWh delivered, and receipts will appear here after your first charge.</span>
+                      </div>
+                    ) : (
+                      <div className="wp-history-list">
+                        {chargingHistory.map((tx) => {
+                          const kwh = getTxKwh(tx);
+                          return (
+                            <div key={tx.id} className="wp-history-row">
+                              <div className="wp-history-icon">
+                                <Zap size={15} />
+                              </div>
+                              <div className="wp-history-info">
+                                <strong>{tx.stationName || 'Greenwood Event Center'}</strong>
+                                <span>
+                                  {new Date(tx.timestamp).toLocaleString(undefined, {
+                                    month: 'short',
+                                    day: 'numeric',
+                                    year: 'numeric',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}{' '}
+                                  · {tx.reference}
+                                </span>
+                              </div>
+                              <div className="wp-history-metrics">
+                                <strong className="is-lime">{kwh > 0 ? `${kwh.toFixed(2)} kWh` : 'Settled'}</strong>
+                                <span>{formatGhs(tx.amount)}</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </section>
             );
           })()}

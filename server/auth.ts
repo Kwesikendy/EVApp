@@ -24,6 +24,20 @@ export interface WalletTransaction {
   provider: 'MOMO' | 'CARD';
   reference: string;
   description: string;
+  kwhDelivered?: number;
+  stationName?: string;
+}
+
+export function extractTransactionKwh(tx: WalletTransaction): number {
+  if (typeof tx.kwhDelivered === 'number' && Number.isFinite(tx.kwhDelivered) && tx.kwhDelivered > 0) {
+    return Number(tx.kwhDelivered.toFixed(2));
+  }
+  const match = String(tx.description || '').match(/(\d+(?:\.\d+)?)\s*kWh/i);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed > 0) return Number(parsed.toFixed(2));
+  }
+  return 0;
 }
 
 // User persistence model
@@ -459,7 +473,7 @@ export function normalizeGhanaPhoneNumber(rawPhone: string): string {
   return rawPhone.trim();
 }
 
-export const PRODUCTION_MOOLRE_VAS_KEY = 'eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJ2YXNpZCI6MTY1MTUsImV4cCI6MTk1NjUyNzk5OX0.NBdSLQz1QSw8_Tt1LDPp6YJmJd0gjHcLsN0xPxCeGnA';
+// Always read Moolre VAS key strictly from server environment variables (never hardcoded in source)
 export const PRODUCTION_MOOLRE_SENDER_ID = 'Wilpower';
 
 // Dedicated Google Play Store Reviewer test account (does not affect real driver SMS OTP)
@@ -507,7 +521,7 @@ export async function sendOtp(
     attempts: 0,
   });
 
-  const moolreVasKey = (process.env.MOOLRE_VAS_KEY || process.env.MOOLRE_API_KEY || PRODUCTION_MOOLRE_VAS_KEY).replace(/^["']|["']$/g, '').trim();
+  const moolreVasKey = (process.env.MOOLRE_VAS_KEY || process.env.MOOLRE_API_KEY || '').replace(/^["']|["']$/g, '').trim();
   const moolreSenderId = (process.env.MOOLRE_SENDER_ID || PRODUCTION_MOOLRE_SENDER_ID).replace(/^["']|["']$/g, '').trim();
   const rawRecipient = normalized.startsWith('+') ? normalized.substring(1) : normalized;
 
@@ -979,7 +993,7 @@ export function settleAndReleaseEscrow(
   phoneNumber: string,
   actualCost: number,
   holdAmount: number,
-  sessionDetails: { sessionId: string; kwhDelivered: number }
+  sessionDetails: { sessionId: string; kwhDelivered: number; stationName?: string }
 ): { success: boolean; availableBalance: number; heldEscrow: number; user?: UserProfile; error?: string } {
   if (!phoneNumber || !phoneNumber.trim()) {
     return {
@@ -1061,6 +1075,8 @@ export function settleAndReleaseEscrow(
     provider: user.defaultPaymentMethod === 'MASTERCARD' ? 'CARD' : 'MOMO',
     reference: stmtRef,
     description: `Settlement: ${sessionDetails.kwhDelivered.toFixed(2)} kWh consumed (GH₵ ${safeCost.toFixed(2)})`,
+    kwhDelivered: Number(Math.max(0, sessionDetails.kwhDelivered).toFixed(2)),
+    stationName: sessionDetails.stationName,
   });
 
   if (user.transactions.length > 50) user.transactions.splice(50);

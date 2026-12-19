@@ -39,7 +39,7 @@ interface AdminSupportMessage { id: string; sender: 'driver' | 'admin'; senderNa
 interface AdminSupportTicket { id: string; driverPhone: string; driverName: string; driverEmail?: string; category: string; subject: string; status: 'open' | 'answered' | 'resolved'; messages: AdminSupportMessage[]; hasUnreadAdminReply: boolean; hasUnreadDriverReply: boolean; createdAt: string; updatedAt: string; }
 
 interface CustomerTransaction { id: string; timestamp: string; amount: number; type: string; status: string; provider: string; reference: string; description: string; }
-interface CustomerAccount { id: string; phoneNumber: string; displayName: string; email?: string; walletBalance: number; heldEscrow: number; customTariffPerKwh?: number; chargingCount: number; totalSpentGhs: number; registeredVehicles: Array<{ id: string; make: string; model: string; licensePlate: string; connectorType: string }>; transactions: CustomerTransaction[]; createdAt: string; updatedAt: string; }
+interface CustomerAccount { id: string; phoneNumber: string; displayName: string; email?: string; walletBalance: number; heldEscrow: number; customTariffPerKwh?: number; chargingCount: number; totalSpentGhs: number; totalKwhCharged?: number; registeredVehicles: Array<{ id: string; make: string; model: string; licensePlate: string; connectorType: string }>; transactions: CustomerTransaction[]; createdAt: string; updatedAt: string; }
 
 interface AdminIdentity {
   id: string;
@@ -91,6 +91,8 @@ interface OverviewPayload {
   stations: { total: number; online: number; offline: number };
   connectors: { total: number; available: number; occupied: number };
   sessions: { active: number; currentCost: number; kwhDelivered: number; activeSession?: any };
+  energy?: { totalKwhDispensed: number; totalCompletedSessions: number; totalRevenueGhs: number };
+  recentChargingHistory?: Array<{ id: string; timestamp: string; driverName: string; driverPhone: string; kwhDelivered: number; amountGhs: number; stationName: string; reference: string; description: string }>;
   network: { health: string; citrineOsBridge: string; ocppVersion: string; connectedSockets?: number };
   alerts: OcppLog[];
 }
@@ -754,11 +756,11 @@ export function WilpowerAdmin() {
 
                 <article className="wa-metric wa-metric-purple">
                   <div>
-                    <span>LIVE ESCROW LEDGER</span>
+                    <span>TOTAL KILOWATTS CHARGED</span>
                     <Activity size={17} />
                   </div>
-                  <strong>{formatGhs(overview?.sessions.currentCost ?? 0)}</strong>
-                  <small>Published rate: GH₵ 5.00 / kWh</small>
+                  <strong>{(overview?.energy?.totalKwhDispensed ?? 0).toFixed(2)} kWh</strong>
+                  <small>{overview?.energy?.totalCompletedSessions ?? 0} sessions · {formatGhs(overview?.energy?.totalRevenueGhs ?? 0)}</small>
                 </article>
               </div>
 
@@ -820,6 +822,51 @@ export function WilpowerAdmin() {
                     </div>
                   )}
                 </div>
+              </div>
+
+              <div className="wa-panel" style={{ marginTop: 18 }}>
+                <div className="wa-panel-heading">
+                  <div>
+                    <span className="wa-eyebrow">NETWORK ENERGY LEDGER</span>
+                    <h3>Recent Charging History &amp; Kilowatts Charged</h3>
+                  </div>
+                  <button type="button" className="wa-inline-button" onClick={() => setView('customers')}>
+                    <span>All customers</span>
+                    <ChevronRight size={14} />
+                  </button>
+                </div>
+
+                {!overview?.recentChargingHistory || overview.recentChargingHistory.length === 0 ? (
+                  <div className="wa-empty">
+                    <BatteryCharging size={20} />
+                    <span>No completed driver charging sessions recorded yet.</span>
+                  </div>
+                ) : (
+                  <div className="wa-history-table">
+                    <div className="wa-history-row wa-history-head">
+                      <span>Driver</span>
+                      <span>Station</span>
+                      <span>Energy (kWh)</span>
+                      <span>Amount</span>
+                      <span>Timestamp</span>
+                    </div>
+                    {overview.recentChargingHistory.map((item) => (
+                      <div key={item.id} className="wa-history-row">
+                        <span>
+                          <strong>{item.driverName}</strong>
+                          <small>{item.driverPhone}</small>
+                        </span>
+                        <span>
+                          <strong>{item.stationName}</strong>
+                          <small>{item.reference}</small>
+                        </span>
+                        <span className="is-lime"><strong>{item.kwhDelivered.toFixed(2)} kWh</strong></span>
+                        <span><strong>{formatGhs(item.amountGhs)}</strong></span>
+                        <span><small>{new Date(item.timestamp).toLocaleString()}</small></span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </section>
           )}
@@ -1045,7 +1092,7 @@ export function WilpowerAdmin() {
                               <strong>{c.displayName || 'Wilpower Driver'}</strong>
                               <span>{c.phoneNumber}{c.email ? ` · ${c.email}` : ''}</span>
                               <small>
-                                Wallet: {formatGhs(c.walletBalance)} · {c.chargingCount} charging {c.chargingCount === 1 ? 'session' : 'sessions'}
+                                Wallet: {formatGhs(c.walletBalance)} · {(c.totalKwhCharged ?? 0).toFixed(2)} kWh · {c.chargingCount} {c.chargingCount === 1 ? 'session' : 'sessions'}
                                 {c.customTariffPerKwh !== undefined ? ` · Custom rate: ${formatGhs(c.customTariffPerKwh)}/kWh` : ' · Standard rate'}
                               </small>
                             </div>
@@ -1078,6 +1125,10 @@ export function WilpowerAdmin() {
                         <div className="wa-stat-tile">
                           <small>Wallet Balance</small>
                           <strong className="is-accent">{formatGhs(selectedCustomer.walletBalance)}</strong>
+                        </div>
+                        <div className="wa-stat-tile">
+                          <small>Total kWh Charged</small>
+                          <strong className="is-accent">{(selectedCustomer.totalKwhCharged ?? 0).toFixed(2)} kWh</strong>
                         </div>
                         <div className="wa-stat-tile">
                           <small>Charging Spend</small>

@@ -49,6 +49,17 @@ var import_path = __toESM(require("path"), 1);
 var import_os = __toESM(require("os"), 1);
 var import_crypto = __toESM(require("crypto"), 1);
 var OTP_STORE = /* @__PURE__ */ new Map();
+function extractTransactionKwh(tx) {
+  if (typeof tx.kwhDelivered === "number" && Number.isFinite(tx.kwhDelivered) && tx.kwhDelivered > 0) {
+    return Number(tx.kwhDelivered.toFixed(2));
+  }
+  const match = String(tx.description || "").match(/(\d+(?:\.\d+)?)\s*kWh/i);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed > 0) return Number(parsed.toFixed(2));
+  }
+  return 0;
+}
 var SEED_FILE = import_path.default.join(process.cwd(), "data", "users.json");
 var DATA_DIR = process.env.VERCEL ? import_path.default.join("/tmp", "xcharge-data") : process.cwd().includes("hbuilds") ? import_path.default.join(import_os.default.homedir(), ".wilpower-data") : import_path.default.join(process.cwd(), "data");
 var USERS_FILE = import_path.default.join(DATA_DIR, "users.json");
@@ -310,9 +321,6 @@ function getActiveDatabaseMode() {
   if (pgReady) return "postgres";
   return "local-json";
 }
-function getLastDatabaseError() {
-  return lastDbError;
-}
 function syncUsersToCloudDb(users) {
   if (mysqlReady && mysqlPool) {
     const pool = mysqlPool;
@@ -385,7 +393,6 @@ function normalizeGhanaPhoneNumber(rawPhone) {
   }
   return rawPhone.trim();
 }
-var PRODUCTION_MOOLRE_VAS_KEY = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJ2YXNpZCI6MTY1MTUsImV4cCI6MTk1NjUyNzk5OX0.NBdSLQz1QSw8_Tt1LDPp6YJmJd0gjHcLsN0xPxCeGnA";
 var PRODUCTION_MOOLRE_SENDER_ID = "Wilpower";
 var PLAY_REVIEWER_PHONE = normalizeGhanaPhoneNumber(process.env.PLAY_REVIEWER_PHONE || "+233550000100");
 var PLAY_REVIEWER_OTP = (process.env.PLAY_REVIEWER_OTP || "246810").trim();
@@ -416,7 +423,7 @@ async function sendOtp(phoneNumber, mode) {
     expiresAt,
     attempts: 0
   });
-  const moolreVasKey = (process.env.MOOLRE_VAS_KEY || process.env.MOOLRE_API_KEY || PRODUCTION_MOOLRE_VAS_KEY).replace(/^["']|["']$/g, "").trim();
+  const moolreVasKey = (process.env.MOOLRE_VAS_KEY || process.env.MOOLRE_API_KEY || "").replace(/^["']|["']$/g, "").trim();
   const moolreSenderId = (process.env.MOOLRE_SENDER_ID || PRODUCTION_MOOLRE_SENDER_ID).replace(/^["']|["']$/g, "").trim();
   const rawRecipient = normalized.startsWith("+") ? normalized.substring(1) : normalized;
   if (moolreVasKey) {
@@ -828,7 +835,9 @@ function settleAndReleaseEscrow(phoneNumber, actualCost, holdAmount, sessionDeta
     status: "SUCCESS",
     provider: user.defaultPaymentMethod === "MASTERCARD" ? "CARD" : "MOMO",
     reference: stmtRef,
-    description: `Settlement: ${sessionDetails.kwhDelivered.toFixed(2)} kWh consumed (GH\u20B5 ${safeCost.toFixed(2)})`
+    description: `Settlement: ${sessionDetails.kwhDelivered.toFixed(2)} kWh consumed (GH\u20B5 ${safeCost.toFixed(2)})`,
+    kwhDelivered: Number(Math.max(0, sessionDetails.kwhDelivered).toFixed(2)),
+    stationName: sessionDetails.stationName
   });
   if (user.transactions.length > 50) user.transactions.splice(50);
   saveUsersToDisk();
@@ -2975,7 +2984,40 @@ function attachOcpp16WebSocketServer(httpServer, engine) {
 
 // server.ts
 var app = (0, import_express.default)();
+app.disable("x-powered-by");
 var PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 5173;
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "geolocation=(self), camera=(), microphone=()");
+  next();
+});
+var RATE_BUCKETS = /* @__PURE__ */ new Map();
+function rateLimitRoute(maxRequests, windowMs) {
+  return (req, res, next) => {
+    const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
+    const key = `${req.path}:${ip}`;
+    const now = Date.now();
+    const entry = RATE_BUCKETS.get(key);
+    if (!entry || now > entry.resetAt) {
+      RATE_BUCKETS.set(key, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    entry.count += 1;
+    if (entry.count > maxRequests) {
+      res.status(429).json({ error: "Too many requests. Please wait a moment and try again." });
+      return;
+    }
+    next();
+  };
+}
+app.use("/api/auth", rateLimitRoute(30, 10 * 60 * 1e3));
+app.use("/api/admin/auth/login", rateLimitRoute(15, 15 * 60 * 1e3));
+app.use("/api/support/tickets", (req, res, next) => {
+  if (req.method === "POST") return rateLimitRoute(20, 15 * 60 * 1e3)(req, res, next);
+  next();
+});
 app.use(
   import_express.default.json({
     limit: "50mb",
@@ -3547,8 +3589,7 @@ app.get("/api/health", (_req, res) => {
     ocppVersion: "OCPP 1.6J Edition 2 / 2.0.1",
     activeSessions: ACTIVE_SESSION ? 1 : 0,
     greenwoodStatus: STATIONS[0]?.isOnline ? "ONLINE" : "OFFLINE",
-    database: getActiveDatabaseMode(),
-    databaseError: getLastDatabaseError() || void 0
+    database: getActiveDatabaseMode()
   });
 });
 app.get("/api/admin/auth/config", (_req, res) => {
@@ -3596,6 +3637,26 @@ app.get("/api/admin/overview", requireAdmin, (req, res) => {
   const availableConnectors = STATIONS.filter((station) => station.isOnline).flatMap((station) => station.connectors).filter((connector) => connector.status === "Available").length;
   const activeSessions = ACTIVE_SESSION ? 1 : 0;
   const sessionCost = ACTIVE_SESSION?.accruedCost || 0;
+  const allUsers = getAllUsers();
+  const recentChargingHistory = allUsers.flatMap(
+    (u) => (u.transactions || []).filter((t) => t.type === "CHARGE_SETTLEMENT").map((t) => ({
+      id: t.id,
+      timestamp: t.timestamp,
+      driverName: u.displayName || "Wilpower Driver",
+      driverPhone: u.phoneNumber,
+      kwhDelivered: extractTransactionKwh(t),
+      amountGhs: Number(t.amount || 0),
+      stationName: t.stationName || "Greenwood Event Center",
+      reference: t.reference,
+      description: t.description
+    }))
+  ).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  const totalKwhDispensed = Number(
+    (recentChargingHistory.reduce((sum, item) => sum + item.kwhDelivered, 0) + (ACTIVE_SESSION?.kwhDelivered || 0)).toFixed(2)
+  );
+  const totalRevenueGhs = Number(
+    recentChargingHistory.reduce((sum, item) => sum + item.amountGhs, 0).toFixed(2)
+  );
   res.json({
     generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
     stations: {
@@ -3608,6 +3669,12 @@ app.get("/api/admin/overview", requireAdmin, (req, res) => {
       available: availableConnectors,
       occupied: connectors.length - availableConnectors
     },
+    energy: {
+      totalKwhDispensed,
+      totalCompletedSessions: recentChargingHistory.length,
+      totalRevenueGhs
+    },
+    recentChargingHistory: recentChargingHistory.slice(0, 15),
     sessions: {
       active: activeSessions,
       currentCost: sessionCost,
@@ -3658,10 +3725,12 @@ app.get("/api/admin/customers", requireAdmin, (_req, res) => {
     const txs = Array.isArray(u.transactions) ? u.transactions : [];
     const chargingTxs = txs.filter((t) => t.type === "CHARGE_SETTLEMENT");
     const totalSpentGhs = chargingTxs.reduce((sum, t) => sum + Number(t.amount || 0), 0);
+    const totalKwhCharged = chargingTxs.reduce((sum, t) => sum + extractTransactionKwh(t), 0);
     return {
       ...u,
       chargingCount: chargingTxs.length,
       totalSpentGhs: Number(totalSpentGhs.toFixed(2)),
+      totalKwhCharged: Number(totalKwhCharged.toFixed(2)),
       transactions: txs
     };
   });

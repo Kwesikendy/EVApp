@@ -9,10 +9,12 @@ export interface LegalSection {
   content: string[];
 }
 
-export const LEGAL_LAST_UPDATED = 'September 2024 (Edition 4.2)';
+export const LEGAL_LAST_UPDATED = 'December 2026 (Edition 5.0)';
 export const LEGAL_ENTITY_NAME = 'CHARGELINK GH LTD';
 export const LEGAL_JURISDICTION = 'Republic of Ghana';
 export const LEGAL_CONTACT_EMAIL = 'legal@chargelink.africa';
+export const LEGAL_SUPPORT_EMAIL = 'support@wilpowerevhub.com';
+export const LEGAL_SUPPORT_PHONE = '+233 54 644 6521 (054 644 6521)';
 export const LEGAL_STATION_HQ = 'Opoku Bandoh Plaza, Asokwa Newroad, Eastern Bypass, Kumasi, Ashanti, Ghana';
 
 export const TERMS_OF_SERVICE: LegalSection[] = [
@@ -124,6 +126,19 @@ export const TERMS_OF_SERVICE: LegalSection[] = [
       `Binding Arbitration: Any dispute, claim, or controversy that cannot be resolved amicably shall be submitted to final and binding arbitration in Kumasi or Accra, Ghana, administered under the Alternative Dispute Resolution Act, 2010 (Act 798) of Ghana.`,
       `Class Action Waiver: You agree that all disputes must be resolved on an individual basis only. You expressly waive any right to bring or participate in any class action, collective lawsuit, or representative proceeding against ChargeLink GH.`
     ]
+  },
+  {
+    id: 'cyber_liability_cap',
+    title: '11. Data Security, Cyber Incidents & Liability Cap',
+    badge: 'LIABILITY PROTECTION',
+    isWarning: true,
+    content: [
+      `a) Reasonable Security Standard: ${LEGAL_ENTITY_NAME} (operating the Wilpower EV Platform) implements reasonable administrative, technical, and physical safeguards consistent with Section 28 of the Ghana Data Protection Act, 2012 (Act 843) and the Electronic Transactions Act, 2008 (Act 772), including HTTPS/TLS encryption, server-side credential isolation, and PCI-DSS Level 1 hosted payment checkout via Paystack. We NEVER collect or store your card numbers, CVV codes, or Mobile Money PINs.`,
+      `b) Inherent Internet & Third-Party Risk: You expressly acknowledge that no electronic transmission, cloud infrastructure, telecom SMS network, or third-party payment gateway can be guaranteed 100% immune from sophisticated cyberattacks, zero-day vulnerabilities, force majeure events, or upstream outages. Provided ${LEGAL_ENTITY_NAME} maintains reasonable safeguards and complies with statutory breach notification duties, we shall not be liable for unauthorized access, data exposure, or service interruption caused by third-party threat actors, telecom carriers, payment processors, or compromised user devices.`,
+      `c) User Security Responsibility: You are solely responsible for safeguarding your mobile device, SIM card, and one-time SMS verification codes (OTPs). Never share an OTP code with any person claiming to be support staff.`,
+      `d) Aggregate Liability Cap: TO THE MAXIMUM EXTENT PERMITTED BY GHANAIAN LAW, THE TOTAL AGGREGATE LIABILITY OF ${LEGAL_ENTITY_NAME} FOR ANY CLAIM ARISING OUT OF OR RELATING TO THE PLATFORM, DATA SECURITY, OR CHARGING SERVICES SHALL NOT EXCEED THE GREATER OF (i) YOUR CURRENT AVAILABLE PREPAID WALLET BALANCE OR (ii) THE TOTAL CHARGING FEES PAID BY YOU IN THE THREE (3) MONTHS IMMEDIATELY PRECEDING THE EVENT GIVING RISE TO THE CLAIM. IN NO EVENT SHALL WE BE LIABLE FOR INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, OR LOST-PROFIT DAMAGES.`,
+      `e) Direct Support & Legal Notices: Contact Wilpower Support at ${LEGAL_SUPPORT_EMAIL} or WhatsApp/Call ${LEGAL_SUPPORT_PHONE}, or send legal notices to ${LEGAL_CONTACT_EMAIL}.`
+    ]
   }
 ];
 
@@ -173,10 +188,11 @@ export const PRIVACY_POLICY: LegalSection[] = [
   },
   {
     id: 'security_retention',
-    title: '5. Data Security & Retention Schedules',
-    badge: '256-BIT ENCRYPTION',
+    title: '5. Data Security, Breach Notification & Retention Schedules',
+    badge: 'ACT 843 SEC. 28 & 31',
     content: [
-      `Security Architecture: All telemetry and personal data transmitted between mobile devices, servers, and physical charging hardware is protected using industry-standard TLS/SSL encryption (HTTPS and WSS protocols) with 256-bit cryptographic keys. Local multi-user files are stored with atomic write-locks to prevent data corruption.`,
+      `Security Architecture: All telemetry and personal data transmitted between mobile devices, servers, and physical charging hardware is protected using industry-standard TLS/SSL encryption (HTTPS and WSS protocols). All third-party payment and SMS API credentials are isolated strictly on secured backend servers and are never exposed to client browsers or mobile apps. Payment card and Mobile Money authentication is handled directly by PCI-DSS compliant Paystack & telco gateways — Wilpower never receives or stores your card PAN, CVV, or Mobile Money PIN.`,
+      `Data Breach Response Protocol (Act 843 Section 31): While we maintain reasonable technical and organizational controls, no digital system can guarantee 100% immunity from cyberattacks. In the unlikely event of a confirmed security compromise affecting personal data, ${LEGAL_ENTITY_NAME} will investigate immediately, take containment measures, and notify the Ghana Data Protection Commission (DPC) and affected users as soon as reasonably practicable (and within 72 hours where required by law).`,
       `Retention Schedule: Account data is retained for as long as your account remains active. In compliance with Ghanaian tax and commercial legislation, transaction records and financial invoices are retained for six (6) years following transaction completion.`
     ]
   },
@@ -185,11 +201,11 @@ export const PRIVACY_POLICY: LegalSection[] = [
     title: '6. Your Rights under Act 843 & Contact Information',
     content: [
       `Under the Data Protection Act, 2012 (Act 843), you have the right to:`,
-      `a) Request access to personal information held about you by ChargeLink GH.`,
+      `a) Request access to personal information held about you by ${LEGAL_ENTITY_NAME}.`,
       `b) Request correction of inaccurate, outdated, or incomplete vehicle or profile information.`,
-      `c) Request deletion of your account and personal data (subject to mandatory legal retention requirements for financial audits).`,
+      `c) Request deletion of your account and personal data at https://wilpowerevhub.com/delete-account (subject to mandatory legal retention requirements for financial audits).`,
       `d) Lodge a complaint with the Data Protection Commission (DPC) of Ghana if you believe your data privacy rights have been infringed.`,
-      `For any data privacy inquiries, requests, or notices, contact our Data Protection Officer at: ${LEGAL_CONTACT_EMAIL} or visit our registered station office at ${LEGAL_STATION_HQ}.`
+      `For support or data privacy inquiries, contact Wilpower Support at ${LEGAL_SUPPORT_EMAIL} or WhatsApp/Call ${LEGAL_SUPPORT_PHONE}, our Data Protection Officer at ${LEGAL_CONTACT_EMAIL}, or visit our registered station office at ${LEGAL_STATION_HQ}.`
     ]
   }
 ];

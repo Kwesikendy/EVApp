@@ -28,6 +28,7 @@ import {
   setUserWalletBalance,
   holdUserEscrow,
   settleAndReleaseEscrow,
+  extractTransactionKwh,
 } from './server/auth';
 import { initiateMomoPayment, confirmMomoPayment, handleMomoWebhook } from './server/momo';
 import {
@@ -65,7 +66,46 @@ import {
 } from './server/ocpp16';
 
 const app = express();
+app.disable('x-powered-by');
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 5173;
+
+// Security headers (defense-in-depth against XSS, MIME sniffing, clickjacking)
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(), microphone=()');
+  next();
+});
+
+// Lightweight IP rate limiter for sensitive auth & ticket routes
+const RATE_BUCKETS = new Map<string, { count: number; resetAt: number }>();
+function rateLimitRoute(maxRequests: number, windowMs: number) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+      .split(',')[0]
+      .trim();
+    const key = `${req.path}:${ip}`;
+    const now = Date.now();
+    const entry = RATE_BUCKETS.get(key);
+    if (!entry || now > entry.resetAt) {
+      RATE_BUCKETS.set(key, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    entry.count += 1;
+    if (entry.count > maxRequests) {
+      res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
+      return;
+    }
+    next();
+  };
+}
+app.use('/api/auth', rateLimitRoute(30, 10 * 60 * 1000));
+app.use('/api/admin/auth/login', rateLimitRoute(15, 15 * 60 * 1000));
+app.use('/api/support/tickets', (req, res, next) => {
+  if (req.method === 'POST') return rateLimitRoute(20, 15 * 60 * 1000)(req, res, next);
+  next();
+});
 
 app.use(
   express.json({
@@ -712,7 +752,6 @@ app.get('/api/health', (_req, res) => {
     activeSessions: ACTIVE_SESSION ? 1 : 0,
     greenwoodStatus: STATIONS[0]?.isOnline ? 'ONLINE' : 'OFFLINE',
     database: getActiveDatabaseMode(),
-    databaseError: getLastDatabaseError() || undefined,
   });
 });
 
@@ -769,6 +808,35 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
     .filter((connector) => connector.status === 'Available').length;
   const activeSessions = ACTIVE_SESSION ? 1 : 0;
   const sessionCost = ACTIVE_SESSION?.accruedCost || 0;
+  const allUsers = getAllUsers();
+  const recentChargingHistory = allUsers
+    .flatMap((u) =>
+      (u.transactions || [])
+        .filter((t) => t.type === 'CHARGE_SETTLEMENT')
+        .map((t) => ({
+          id: t.id,
+          timestamp: t.timestamp,
+          driverName: u.displayName || 'Wilpower Driver',
+          driverPhone: u.phoneNumber,
+          kwhDelivered: extractTransactionKwh(t),
+          amountGhs: Number(t.amount || 0),
+          stationName: t.stationName || 'Greenwood Event Center',
+          reference: t.reference,
+          description: t.description,
+        }))
+    )
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+  const totalKwhDispensed = Number(
+    (
+      recentChargingHistory.reduce((sum, item) => sum + item.kwhDelivered, 0) +
+      (ACTIVE_SESSION?.kwhDelivered || 0)
+    ).toFixed(2)
+  );
+  const totalRevenueGhs = Number(
+    recentChargingHistory.reduce((sum, item) => sum + item.amountGhs, 0).toFixed(2)
+  );
+
   res.json({
     generatedAt: new Date().toISOString(),
     stations: {
@@ -781,6 +849,12 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
       available: availableConnectors,
       occupied: connectors.length - availableConnectors,
     },
+    energy: {
+      totalKwhDispensed,
+      totalCompletedSessions: recentChargingHistory.length,
+      totalRevenueGhs,
+    },
+    recentChargingHistory: recentChargingHistory.slice(0, 15),
     sessions: {
       active: activeSessions,
       currentCost: sessionCost,
@@ -835,10 +909,12 @@ app.get('/api/admin/customers', requireAdmin, (_req, res) => {
     const txs = Array.isArray(u.transactions) ? u.transactions : [];
     const chargingTxs = txs.filter((t) => t.type === 'CHARGE_SETTLEMENT');
     const totalSpentGhs = chargingTxs.reduce((sum, t) => sum + Number(t.amount || 0), 0);
+    const totalKwhCharged = chargingTxs.reduce((sum, t) => sum + extractTransactionKwh(t), 0);
     return {
       ...u,
       chargingCount: chargingTxs.length,
       totalSpentGhs: Number(totalSpentGhs.toFixed(2)),
+      totalKwhCharged: Number(totalKwhCharged.toFixed(2)),
       transactions: txs,
     };
   });

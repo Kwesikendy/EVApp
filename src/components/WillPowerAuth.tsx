@@ -52,6 +52,7 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [authFlow, setAuthFlow] = useState<'login' | 'signup'>('login');
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
 
   const normalizedPhone = normalizePhone(phone);
 
@@ -65,6 +66,10 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
     const activeFlow: 'login' | 'signup' = mode === 'signup' ? 'signup' : mode === 'login' ? 'login' : authFlow;
     if (activeFlow === 'signup' && !fullName.trim()) {
       setError('Add your name so we can set up your driver profile.');
+      return;
+    }
+    if (activeFlow === 'signup' && !acceptedTerms) {
+      setError('Please accept the Terms & Conditions and Privacy Policy to create your account.');
       return;
     }
     setLoading(true);
@@ -293,6 +298,39 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
                   </div>
                 </div>
               </>
+            )}
+
+            {mode === 'signup' ? (
+              <label className="wp-legal-consent">
+                <input
+                  type="checkbox"
+                  checked={acceptedTerms}
+                  onChange={(e) => setAcceptedTerms(e.target.checked)}
+                />
+                <span>
+                  I agree to the{' '}
+                  <a href="/terms" target="_blank" rel="noreferrer">
+                    Terms &amp; Conditions
+                  </a>{' '}
+                  and{' '}
+                  <a href="/privacy" target="_blank" rel="noreferrer">
+                    Privacy Policy
+                  </a>{' '}
+                  (Ghana Data Protection Act 843).
+                </span>
+              </label>
+            ) : (
+              <p className="wp-legal-footnote">
+                By continuing, you agree to the Wilpower{' '}
+                <a href="/terms" target="_blank" rel="noreferrer">
+                  Terms &amp; Conditions
+                </a>{' '}
+                and{' '}
+                <a href="/privacy" target="_blank" rel="noreferrer">
+                  Privacy Policy
+                </a>
+                .
+              </p>
             )}
 
             {error && <div className="wp-alert wp-alert-error" role="alert">{error}</div>}

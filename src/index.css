@@ -3293,7 +3293,7 @@ html[data-wp-theme='light'] .wp-charge-offline-box {
    ========================================================================== */
 .wp-support-contact-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 20px;
 }
@@ -3965,4 +3965,285 @@ html[data-wp-theme='light'] .wp-ticket-status.is-answered {
   .wa-support-split {
     grid-template-columns: 1fr;
   }
+}
+
+/* WhatsApp & Call Hotline Action Chips */
+.wp-support-contact-card.is-highlight {
+  border-color: rgba(189, 242, 46, 0.35);
+}
+.wp-support-hotline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.wp-support-action-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--wp-white);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+}
+.wp-support-action-chip.is-whatsapp {
+  border-color: rgba(37, 211, 102, 0.45);
+  background: rgba(37, 211, 102, 0.14);
+  color: #4ade80;
+}
+.wp-support-action-chip:hover {
+  border-color: rgba(189, 242, 46, 0.6);
+  color: #bdf22e;
+}
+html[data-wp-theme='mint'] .wp-support-action-chip,
+html[data-wp-theme='light'] .wp-support-action-chip {
+  color: #0e2115;
+  border-color: rgba(14, 33, 21, 0.14);
+  background: #f3f7f4;
+}
+html[data-wp-theme='mint'] .wp-support-action-chip.is-whatsapp,
+html[data-wp-theme='light'] .wp-support-action-chip.is-whatsapp {
+  color: #15803d;
+  border-color: rgba(22, 163, 74, 0.35);
+  background: rgba(34, 197, 94, 0.12);
+}
+
+/* Driver Charging History & Total kWh Summary */
+.wp-history-section {
+  margin-top: 22px;
+  border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(15, 28, 19, 0.72);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.wp-history-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.wp-history-head h2 {
+  margin: 4px 0 0;
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--wp-white);
+}
+.wp-history-kpis {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.wp-history-kpi {
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(5, 13, 8, 0.55);
+  min-width: 112px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wp-history-kpi strong {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--wp-white);
+}
+.wp-history-kpi strong.is-lime {
+  color: #bdf22e;
+}
+.wp-history-kpi span {
+  font-size: 11px;
+  color: var(--wp-muted);
+}
+.wp-history-empty {
+  padding: 28px 16px;
+  border-radius: 16px;
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  color: var(--wp-muted);
+  font-size: 13px;
+}
+.wp-history-empty strong {
+  color: var(--wp-white);
+}
+.wp-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.wp-history-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 14px;
+  border-radius: 15px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(8, 17, 11, 0.58);
+}
+.wp-history-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  background: rgba(189, 242, 46, 0.14);
+  color: #bdf22e;
+}
+.wp-history-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wp-history-info strong {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--wp-white);
+}
+.wp-history-info span {
+  font-size: 11.5px;
+  color: var(--wp-muted);
+  word-break: break-word;
+}
+.wp-history-metrics {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.wp-history-metrics strong.is-lime {
+  font-size: 14px;
+  font-weight: 800;
+  color: #bdf22e;
+}
+.wp-history-metrics span {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--wp-white);
+}
+html[data-wp-theme='mint'] .wp-history-section,
+html[data-wp-theme='light'] .wp-history-section {
+  background: #ffffff;
+  border-color: rgba(14, 33, 21, 0.1);
+}
+html[data-wp-theme='mint'] .wp-history-head h2,
+html[data-wp-theme='light'] .wp-history-head h2,
+html[data-wp-theme='mint'] .wp-history-kpi strong,
+html[data-wp-theme='light'] .wp-history-kpi strong,
+html[data-wp-theme='mint'] .wp-history-info strong,
+html[data-wp-theme='light'] .wp-history-info strong,
+html[data-wp-theme='mint'] .wp-history-metrics span,
+html[data-wp-theme='light'] .wp-history-metrics span,
+html[data-wp-theme='mint'] .wp-history-empty strong,
+html[data-wp-theme='light'] .wp-history-empty strong {
+  color: #0e2115;
+}
+html[data-wp-theme='mint'] .wp-history-kpi,
+html[data-wp-theme='light'] .wp-history-kpi,
+html[data-wp-theme='mint'] .wp-history-row,
+html[data-wp-theme='light'] .wp-history-row {
+  background: #f6faf7;
+  border-color: rgba(14, 33, 21, 0.1);
+}
+html[data-wp-theme='mint'] .wp-history-kpi strong.is-lime,
+html[data-wp-theme='light'] .wp-history-kpi strong.is-lime,
+html[data-wp-theme='mint'] .wp-history-metrics strong.is-lime,
+html[data-wp-theme='light'] .wp-history-metrics strong.is-lime {
+  color: #3f6b0c;
+}
+
+/* Admin Dashboard Recent Charging History Table */
+.wa-history-table {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-x: auto;
+}
+.wa-history-row {
+  display: grid;
+  grid-template-columns: 1.3fr 1.3fr 0.85fr 0.85fr 1.1fr;
+  gap: 10px;
+  align-items: center;
+  padding: 11px 14px;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(8, 17, 11, 0.58);
+  min-width: 560px;
+}
+.wa-history-row.wa-history-head {
+  background: transparent;
+  border-color: transparent;
+  padding: 4px 14px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #93a796;
+}
+.wa-history-row span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  color: #f4f8f2;
+}
+.wa-history-row span small {
+  font-size: 11px;
+  color: #93a796;
+}
+.wa-history-row span.is-lime strong {
+  color: #bdf22e;
+}
+
+/* Auth Legal Consent Checkbox & Footnote */
+.wp-legal-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--wp-muted);
+  cursor: pointer;
+  margin: 4px 0 8px;
+}
+.wp-legal-consent input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+  margin-top: 2px;
+  accent-color: #bdf22e;
+  flex: 0 0 auto;
+}
+.wp-legal-footnote {
+  margin: 4px 0 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--wp-muted);
+  text-align: center;
+}
+.wp-legal-consent a,
+.wp-legal-footnote a {
+  color: #bdf22e;
+  font-weight: 700;
+  text-decoration: underline;
+}
+html[data-wp-theme='mint'] .wp-legal-consent a,
+html[data-wp-theme='light'] .wp-legal-consent a,
+html[data-wp-theme='mint'] .wp-legal-footnote a,
+html[data-wp-theme='light'] .wp-legal-footnote a {
+  color: #3f6b0c;
 }

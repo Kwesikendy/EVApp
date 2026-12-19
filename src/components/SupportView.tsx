@@ -8,7 +8,9 @@ import {
   LifeBuoy,
   Mail,
   MapPin,
+  MessageCircle,
   MessageSquare,
+  Phone,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -46,6 +48,10 @@ interface SupportViewProps {
 }
 
 const SUPPORT_EMAIL = 'support@wilpowerevhub.com';
+const SUPPORT_PHONE_LOCAL = '054 644 6521';
+const SUPPORT_PHONE_INTL = '+233546446521';
+const SUPPORT_WHATSAPP_URL =
+  'https://wa.me/233546446521?text=Hello%20Wilpower%20Support%2C%20I%20need%20help%20with%20my%20EV%20charging%20account.';
 const CATEGORIES = [
   'Charging Issue',
   'Wallet & Payment',
@@ -244,6 +250,43 @@ export const SupportView: React.FC<SupportViewProps> = ({
 
       {/* Contact Us Cards */}
       <div className="wp-support-contact-grid">
+        <div className="wp-support-contact-card is-highlight">
+          <div className="wp-support-contact-icon">
+            <Phone size={18} />
+          </div>
+          <div className="wp-support-contact-body">
+            <span className="wp-kicker">WHATSAPP & CALL HOTLINE</span>
+            <a href={`tel:${SUPPORT_PHONE_INTL}`} className="wp-support-link">
+              {SUPPORT_PHONE_LOCAL}
+            </a>
+            <small>Direct driver helpline for urgent charging or payment assistance.</small>
+            <div className="wp-support-hotline-actions">
+              <a
+                href={SUPPORT_WHATSAPP_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="wp-support-action-chip is-whatsapp"
+              >
+                <MessageCircle size={13} />
+                <span>WhatsApp</span>
+              </a>
+              <a href={`tel:${SUPPORT_PHONE_INTL}`} className="wp-support-action-chip">
+                <Phone size={13} />
+                <span>Call Now</span>
+              </a>
+              <button
+                type="button"
+                className="wp-support-copy-btn"
+                onClick={() => copyValue('phone', SUPPORT_PHONE_LOCAL.replace(/\s+/g, ''))}
+                title="Copy helpline number"
+              >
+                {copiedKey === 'phone' ? <Check size={13} /> : <Copy size={13} />}
+                <span>{copiedKey === 'phone' ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div className="wp-support-contact-card">
           <div className="wp-support-contact-icon">
             <Mail size={18} />
