@@ -145,7 +145,7 @@ function PaystackCallback() {
 
         <p style={{ margin: '0 0 24px', color: MUTED, fontSize: 14, lineHeight: 1.6 }}>
           {isPending && 'Checking with Paystack — this takes just a moment.'}
-          {isOk && (alreadyCredited ? 'This transaction was already applied to your wallet.' : 'Your ChargeLink wallet has been topped up successfully.')}
+          {isOk && (alreadyCredited ? 'This transaction was already applied to your wallet.' : 'Your Wilpower wallet has been topped up successfully.')}
           {isErr && errorDetails}
         </p>
 
@@ -188,7 +188,7 @@ function PaystackCallback() {
         </button>
 
         {/* CHARGELINK badge */}
-        <p style={{ marginTop: 24, fontSize: 11, color: 'rgba(255,255,255,0.2)', letterSpacing: 2, textTransform: 'uppercase' }}>ChargeLink GH · Secured by Paystack</p>
+        <p style={{ marginTop: 24, fontSize: 11, color: 'rgba(255,255,255,0.2)', letterSpacing: 2, textTransform: 'uppercase' }}>Wilpower · Secured by Paystack</p>
       </section>
       <style>{`
         @keyframes spin { to { transform: rotate(360deg); } }

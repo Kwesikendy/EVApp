@@ -7,11 +7,11 @@ import {
   Image as ImageIcon,
   Keyboard,
   Plus,
+  Power,
   QrCode,
   RefreshCw,
   Wallet,
   X,
-  Zap,
 } from 'lucide-react';
 import { buildChargerShortCode, parseChargerQrPayload, type ParsedChargerQr } from '../utils/qrCharger';
 
@@ -57,18 +57,22 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
+  const [cameraBusy, setCameraBusy] = useState(false);
+  const [needsUserPrompt, setNeedsUserPrompt] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const activeRef = useRef(false);
 
   useEffect(() => {
     if (open) {
       setScanned(initialScan || null);
       setScanError(null);
       setCameraError(null);
+      setNeedsUserPrompt(false);
       if (initialScan) {
         setMode('camera');
       }
@@ -76,6 +80,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
   }, [open, initialScan]);
 
   const stopCamera = () => {
+    activeRef.current = false;
     if (rafRef.current !== null) {
       window.cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -85,6 +90,96 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
       streamRef.current = null;
     }
     setCameraReady(false);
+    setCameraBusy(false);
+  };
+
+  const scanFrameLoop = () => {
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas || !activeRef.current) return;
+
+    if (video.readyState === video.HAVE_ENOUGH_DATA && video.videoWidth > 0) {
+      const w = Math.min(video.videoWidth, 640);
+      const h = Math.round((video.videoHeight / video.videoWidth) * w);
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (ctx) {
+        ctx.drawImage(video, 0, 0, w, h);
+        const imageData = ctx.getImageData(0, 0, w, h);
+        const decoded = jsQR(imageData.data, w, h, { inversionAttempts: 'dontInvert' });
+        if (decoded && decoded.data) {
+          const parsed = parseChargerQrPayload(decoded.data);
+          if (parsed) {
+            stopCamera();
+            setScanned(parsed);
+            setScanError(null);
+            return;
+          } else {
+            setScanError('QR detected, but it is not a recognized Wilpower charger sticker.');
+          }
+        }
+      }
+    }
+
+    rafRef.current = window.requestAnimationFrame(scanFrameLoop);
+  };
+
+  const startCamera = async () => {
+    stopCamera();
+    setCameraError(null);
+    setScanError(null);
+    setNeedsUserPrompt(false);
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraError('Live camera scanning is not available in this app/browser. Use Upload QR Photo or Enter Code below.');
+      return;
+    }
+
+    setCameraBusy(true);
+    activeRef.current = true;
+
+    try {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        });
+      } catch {
+        // Fallback for devices/browsers that reject facingMode constraints
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
+
+      if (!activeRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      streamRef.current = stream;
+      const video = videoRef.current;
+      if (video) {
+        video.srcObject = stream;
+        video.setAttribute('playsinline', 'true');
+        await video.play().catch(() => {});
+        setCameraReady(true);
+        setCameraBusy(false);
+        scanFrameLoop();
+      }
+    } catch (err: any) {
+      if (!activeRef.current) return;
+      setCameraBusy(false);
+      const name = err?.name || '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setCameraError(
+          'Camera access was not granted yet. Tap "Allow Camera Access" below (or enable Camera in your browser/app permissions), or use Upload QR Photo.'
+        );
+      } else {
+        setCameraError('Could not open camera on this device. You can upload a QR photo or type the charger code below.');
+      }
+    }
   };
 
   useEffect(() => {
@@ -94,85 +189,29 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     }
 
     let cancelled = false;
-
-    async function startCamera() {
-      setCameraError(null);
-      setScanError(null);
-
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setCameraError('Camera scanning is not available in this browser. Upload a QR photo or enter the charger code below.');
-        return;
-      }
-
+    async function initCameraOrPrompt() {
+      // Check browser permission status first when supported
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: 'environment' },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
-          audio: false,
-        });
-
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
+        if (navigator.permissions && navigator.permissions.query) {
+          const status = await navigator.permissions.query({ name: 'camera' as PermissionName });
+          if (cancelled) return;
+          if (status.state === 'granted') {
+            void startCamera();
+            return;
+          }
+          // For 'prompt' or 'denied', show a crisp user-gesture button so iOS/Android always show the native permission dialog!
+          setNeedsUserPrompt(true);
           return;
         }
-
-        streamRef.current = stream;
-        const video = videoRef.current;
-        if (video) {
-          video.srcObject = stream;
-          video.setAttribute('playsinline', 'true');
-          await video.play().catch(() => {});
-          setCameraReady(true);
-          scanFrameLoop();
-        }
-      } catch (err: any) {
-        if (cancelled) return;
-        const msg =
-          err?.name === 'NotAllowedError'
-            ? 'Camera permission was blocked. Allow camera access, upload a QR photo, or type the charger code.'
-            : 'Could not start rear camera. You can upload a QR photo or enter the charger code manually.';
-        setCameraError(msg);
+      } catch {
+        // Permissions API not supported (e.g. iOS Safari) — show explicit user-tap button so getUserMedia fires directly from user gesture
+      }
+      if (!cancelled) {
+        setNeedsUserPrompt(true);
       }
     }
 
-    function scanFrameLoop() {
-      const video = videoRef.current;
-      const canvas = canvasRef.current;
-      if (!video || !canvas || cancelled) return;
-
-      if (video.readyState === video.HAVE_ENOUGH_DATA && video.videoWidth > 0) {
-        const w = Math.min(video.videoWidth, 640);
-        const h = Math.round((video.videoHeight / video.videoWidth) * w);
-        if (canvas.width !== w || canvas.height !== h) {
-          canvas.width = w;
-          canvas.height = h;
-        }
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (ctx) {
-          ctx.drawImage(video, 0, 0, w, h);
-          const imageData = ctx.getImageData(0, 0, w, h);
-          const decoded = jsQR(imageData.data, w, h, { inversionAttempts: 'dontInvert' });
-          if (decoded && decoded.data) {
-            const parsed = parseChargerQrPayload(decoded.data);
-            if (parsed) {
-              stopCamera();
-              setScanned(parsed);
-              setScanError(null);
-              return;
-            } else {
-              setScanError('QR detected, but it is not a recognized Wilpower charger sticker.');
-            }
-          }
-        }
-      }
-
-      rafRef.current = window.requestAnimationFrame(scanFrameLoop);
-    }
-
-    void startCamera();
+    void initCameraOrPrompt();
 
     return () => {
       cancelled = true;
@@ -320,16 +359,41 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                     <span className="c-bl" />
                     <span className="c-br" />
                   </div>
-                  {!cameraReady && !cameraError && (
+                  {!cameraReady && !cameraError && needsUserPrompt && !cameraBusy && (
+                    <div className="wp-qr-overlay-msg">
+                      <Camera size={26} />
+                      <strong>Camera Permission Required</strong>
+                      <span>Allow Wilpower to use your rear camera to scan charger QR stickers.</span>
+                      <button
+                        type="button"
+                        className="wp-primary-button"
+                        style={{ marginTop: 6 }}
+                        onClick={() => void startCamera()}
+                      >
+                        <Camera size={15} />
+                        <span>Allow Camera &amp; Scan</span>
+                      </button>
+                    </div>
+                  )}
+                  {!cameraReady && !cameraError && cameraBusy && (
                     <div className="wp-qr-overlay-msg">
                       <QrCode size={22} />
-                      <span>Starting rear camera...</span>
+                      <span>Requesting camera access...</span>
                     </div>
                   )}
                   {cameraError && (
                     <div className="wp-qr-overlay-msg is-error">
                       <AlertTriangle size={22} />
                       <span>{cameraError}</span>
+                      <button
+                        type="button"
+                        className="wp-primary-button"
+                        style={{ marginTop: 8 }}
+                        onClick={() => void startCamera()}
+                      >
+                        <Camera size={15} />
+                        <span>Allow Camera Access</span>
+                      </button>
                     </div>
                   )}
                 </div>
@@ -516,7 +580,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                     onStartCharging(matchedStation, matchedConnector.connectorId);
                   }}
                 >
-                  <Zap size={16} />
+                  <Power size={16} />
                   <span>
                     {!matchedStation.isOnline
                       ? 'Station Offline · Unavailable'

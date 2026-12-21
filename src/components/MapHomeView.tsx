@@ -8,10 +8,11 @@ import {
   LocateFixed,
   MapPin,
   Navigation,
+  Plug,
   Plus,
+  Power,
   QrCode,
   Wallet,
-  Zap,
 } from 'lucide-react';
 
 interface Connector {
@@ -170,7 +171,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
       const lngOffset = idx === 1 ? 0.00018 : 0;
       const icon = L.divIcon({
         className: 'wp-home-pin-wrap',
-        html: `<div class="wp-home-pin ${isSelected ? 'is-selected' : ''}"><span>⚡</span></div>`,
+        html: `<div class="wp-home-pin ${isSelected ? 'is-selected' : ''}"><img src="/willpower/WillPower_App_Icon_V3.png" alt="Wilpower Hub" /></div>`,
         iconSize: [38, 38],
         iconAnchor: [19, 19],
       });
@@ -357,7 +358,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                 setShowStations(true);
               }}
             >
-              <Zap size={17} />
+              <Plug size={17} />
               <span>Go to Charging Stations</span>
               <ArrowRight size={16} />
             </button>
@@ -549,7 +550,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                 </div>
               ) : (
                 <div className="wp-maphome-single-gun">
-                  <Zap size={15} />
+                  <Plug size={15} />
                   <span>
                     Single Gun · <strong>{activeConnector?.maxPowerKw ?? 40} kW {activeConnector?.type ?? 'GB/T'}</strong> ({selectedStation.isOnline ? (activeConnector?.status ?? 'Available') : 'Offline · Unavailable'})
                   </span>
@@ -576,7 +577,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                     }
                   }}
                 >
-                  <Zap size={17} />
+                  <Power size={17} />
                   <span>
                     {!selectedStation.isOnline
                       ? 'Station Offline · Unavailable'

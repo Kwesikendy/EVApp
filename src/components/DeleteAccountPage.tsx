@@ -128,7 +128,7 @@ export function DeleteAccountPage() {
                   textTransform: 'uppercase',
                 }}
               >
-                WILPOWER · CHARGELINK GH LTD
+                WILPOWER EV NETWORK
               </div>
               <h1 style={{ margin: '4px 0 0', fontSize: 28, fontWeight: 800, letterSpacing: '-0.03em' }}>
                 Account &amp; Data Deletion
@@ -202,7 +202,7 @@ export function DeleteAccountPage() {
                 <strong style={{ fontSize: 15 }}>Deletion Request Received</strong>
               </div>
               <p style={{ margin: 0, color: '#dbe8dc', fontSize: 13, lineHeight: 1.6 }}>
-                Reference: <code>{submittedRef}</code>. Our CHARGELINK GH LTD privacy team will verify ownership and
+                Reference: <code>{submittedRef}</code>. Our Wilpower privacy team will verify ownership and
                 permanently erase your Wilpower account within <strong>7 business days</strong>.
               </p>
             </div>

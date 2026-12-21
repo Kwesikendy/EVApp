@@ -8,11 +8,17 @@ import {
   LockKeyhole,
   Mail,
   Phone,
-  PlugZap,
+  Plug,
   UserRound,
   CarFront,
   WalletCards,
 } from 'lucide-react';
+import {
+  LegalAgreementModal,
+  hasAcceptedLatestLegal,
+  saveLegalAcceptance,
+  type LegalTab,
+} from './LegalAgreementModal';
 
 interface WillPowerAuthProps {
   onVerified: (user: any) => void;
@@ -53,10 +59,20 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
   const [loading, setLoading] = useState(false);
   const [authFlow, setAuthFlow] = useState<'login' | 'signup'>('login');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [loginLegalAccepted, setLoginLegalAccepted] = useState(() => hasAcceptedLatestLegal());
+  const [legalModalOpen, setLegalModalOpen] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalTab>('terms');
+  const [pendingLoginAfterLegal, setPendingLoginAfterLegal] = useState(false);
 
   const normalizedPhone = normalizePhone(phone);
 
-  const requestOtp = async () => {
+  const openLegalReader = (tab: LegalTab, forLoginProceed = false) => {
+    setLegalModalTab(tab);
+    setPendingLoginAfterLegal(forLoginProceed);
+    setLegalModalOpen(true);
+  };
+
+  const requestOtp = async (legalJustAccepted = false) => {
     setError('');
     setNotice('');
     if (!normalizedPhone) {
@@ -68,9 +84,18 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
       setError('Add your name so we can set up your driver profile.');
       return;
     }
-    if (activeFlow === 'signup' && !acceptedTerms) {
-      setError('Please accept the Terms & Conditions and Privacy Policy to create your account.');
+    if (activeFlow === 'signup' && !acceptedTerms && !legalJustAccepted) {
+      setError('Please read and accept the Terms & Conditions and Privacy Policy to create your account.');
       return;
+    }
+    // For existing users signing in: show the interactive Terms & Privacy popup before sending OTP until accepted
+    if (activeFlow === 'login' && !loginLegalAccepted && !legalJustAccepted) {
+      openLegalReader('terms', true);
+      return;
+    }
+    if (activeFlow === 'signup') {
+      saveLegalAcceptance();
+      setLoginLegalAccepted(true);
     }
     setLoading(true);
     try {
@@ -276,7 +301,7 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
                         className={connectorType === item.id ? 'wp-payment is-selected' : 'wp-payment'}
                         onClick={() => setConnectorType(item.id)}
                       >
-                        <PlugZap size={15} aria-hidden="true" />
+                        <Plug size={15} aria-hidden="true" />
                         <span>{item.label}</span>
                       </button>
                     ))}
@@ -301,36 +326,57 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
             )}
 
             {mode === 'signup' ? (
-              <label className="wp-legal-consent">
-                <input
-                  type="checkbox"
-                  checked={acceptedTerms}
-                  onChange={(e) => setAcceptedTerms(e.target.checked)}
-                />
-                <span>
-                  I agree to the{' '}
-                  <a href="/terms" target="_blank" rel="noreferrer">
-                    Terms &amp; Conditions
-                  </a>{' '}
-                  and{' '}
-                  <a href="/privacy" target="_blank" rel="noreferrer">
-                    Privacy Policy
-                  </a>{' '}
-                  (Ghana Data Protection Act 843).
-                </span>
-              </label>
+              <div className="wp-legal-signup-box">
+                <label className="wp-legal-consent">
+                  <input
+                    type="checkbox"
+                    checked={acceptedTerms}
+                    onChange={(e) => setAcceptedTerms(e.target.checked)}
+                    required
+                  />
+                  <span>
+                    I have read and accept the Wilpower{' '}
+                    <button
+                      type="button"
+                      className="wp-legal-inline-btn"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        openLegalReader('terms', false);
+                      }}
+                    >
+                      Terms &amp; Conditions
+                    </button>{' '}
+                    and{' '}
+                    <button
+                      type="button"
+                      className="wp-legal-inline-btn"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        openLegalReader('privacy', false);
+                      }}
+                    >
+                      Privacy Policy
+                    </button>{' '}
+                    <em>(Required)</em>.
+                  </span>
+                </label>
+              </div>
             ) : (
-              <p className="wp-legal-footnote">
-                By continuing, you agree to the Wilpower{' '}
-                <a href="/terms" target="_blank" rel="noreferrer">
-                  Terms &amp; Conditions
-                </a>{' '}
-                and{' '}
-                <a href="/privacy" target="_blank" rel="noreferrer">
-                  Privacy Policy
-                </a>
-                .
-              </p>
+              <div className="wp-legal-login-banner">
+                <span>
+                  {loginLegalAccepted
+                    ? 'You have accepted the Wilpower '
+                    : 'Before signing in, please review and accept the Wilpower '}
+                  <button type="button" className="wp-legal-inline-btn" onClick={() => openLegalReader('terms', false)}>
+                    Terms &amp; Conditions
+                  </button>{' '}
+                  and{' '}
+                  <button type="button" className="wp-legal-inline-btn" onClick={() => openLegalReader('privacy', false)}>
+                    Privacy Policy
+                  </button>
+                  .
+                </span>
+              </div>
             )}
 
             {error && <div className="wp-alert wp-alert-error" role="alert">{error}</div>}
@@ -378,6 +424,30 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
           </div>
         )}
       </section>
+
+      <LegalAgreementModal
+        open={legalModalOpen}
+        initialTab={legalModalTab}
+        contextLabel={
+          pendingLoginAfterLegal
+            ? 'Welcome back! Before signing in to your Wilpower account, please review and accept our updated Terms & Conditions and Privacy Policy.'
+            : 'Please peruse the Wilpower Terms & Conditions and Privacy Policy below before accepting.'
+        }
+        acceptLabel={pendingLoginAfterLegal ? 'I Accept & Continue to Sign In' : 'I Have Read & Accept'}
+        onClose={() => {
+          setLegalModalOpen(false);
+          setPendingLoginAfterLegal(false);
+        }}
+        onAccept={() => {
+          setAcceptedTerms(true);
+          setLoginLegalAccepted(true);
+          setLegalModalOpen(false);
+          if (pendingLoginAfterLegal) {
+            setPendingLoginAfterLegal(false);
+            void requestOtp(true);
+          }
+        }}
+      />
     </main>
   );
 };

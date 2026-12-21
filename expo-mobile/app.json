@@ -30,7 +30,8 @@
         "INTERNET",
         "ACCESS_NETWORK_STATE",
         "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION"
+        "ACCESS_COARSE_LOCATION",
+        "CAMERA"
       ]
     },
     "androidStatusBar": {
@@ -41,7 +42,8 @@
       "bundleIdentifier": "com.kwesii.xchargemobileapp",
       "supportsTablet": true,
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "Wilpower uses your location to help you find nearby EV charging stations across Ghana."
+        "NSLocationWhenInUseUsageDescription": "Wilpower uses your location to help you find nearby EV charging stations across Ghana.",
+        "NSCameraUsageDescription": "Wilpower uses your camera to scan charger QR stickers to start EV charging sessions."
       }
     },
     "extra": {

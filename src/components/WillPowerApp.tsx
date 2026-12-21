@@ -30,7 +30,9 @@ import {
   Navigation,
   Phone,
   Play,
+  Plug,
   Plus,
+  Power,
   QrCode,
   Radio,
   RefreshCw,
@@ -50,13 +52,13 @@ import {
   Wifi,
   Wrench,
   X,
-  Zap,
 } from 'lucide-react';
 import { MastercardLogo, MtnMomoLogo, TelecelLogo } from './PaymentLogos';
 import { NavigationView } from './NavigationView';
 import { MapHomeView } from './MapHomeView';
 import { SupportView } from './SupportView';
 import { QrScannerModal } from './QrScannerModal';
+import { LegalAgreementModal, hasAcceptedLatestLegal } from './LegalAgreementModal';
 import { parseChargerQrPayload, type ParsedChargerQr } from '../utils/qrCharger';
 
 type View = 'home' | 'discover' | 'charging' | 'wallet' | 'support' | 'operator';
@@ -343,6 +345,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
   const [unreadSupportCount, setUnreadSupportCount] = useState(0);
   const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [pendingQrScan, setPendingQrScan] = useState<ParsedChargerQr | null>(null);
+  const [legalPromptOpen, setLegalPromptOpen] = useState(() => !hasAcceptedLatestLegal());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Deep-link Scan-to-Charge handler: https://wilpowerevhub.com/?scan=CL-KSI-001&outlet=1
@@ -1566,7 +1569,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                       className="wp-primary-button"
                       onClick={() => startCharging(selectedStation, 1)}
                     >
-                      <Zap size={16} />
+                      <Power size={16} />
                       <span>Charge on Outlet A (GB/T)</span>
                       <ArrowUpRight size={17} />
                     </button>
@@ -1575,7 +1578,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                       className="wp-outline-button"
                       onClick={() => startCharging(selectedStation, 2)}
                     >
-                      <Zap size={16} />
+                      <Power size={16} />
                       <span>Charge on Outlet B (GB/T)</span>
                     </button>
                   </div>
@@ -1974,7 +1977,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                                     startCharging(st, c.connectorId);
                                   }}
                                 >
-                                  <Zap size={15} />
+                                  <Plug size={15} />
                                   <span>
                                     {isPreparing
                                       ? `Start Charging · ${gunLabel} (Cable Plugged In)`
@@ -2046,7 +2049,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                           return (
                             <div key={tx.id} className="wp-history-row">
                               <div className="wp-history-icon">
-                                <Zap size={15} />
+                                <Plug size={15} />
                               </div>
                               <div className="wp-history-info">
                                 <strong>{tx.stationName || 'Greenwood Event Center'}</strong>
@@ -2182,6 +2185,15 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
           })}
         </nav>
       </div>
+
+      <LegalAgreementModal
+        open={legalPromptOpen}
+        initialTab="terms"
+        contextLabel="Welcome back to Wilpower! Please review and accept our updated Terms & Conditions and Privacy Policy to continue."
+        acceptLabel="I Have Read & Accept"
+        onAccept={() => setLegalPromptOpen(false)}
+        onClose={() => setLegalPromptOpen(false)}
+      />
 
       <QrScannerModal
         open={qrScannerOpen}

@@ -17,6 +17,7 @@ import {
   Mail,
   Menu,
   MessageSquare,
+  Plug,
   Plus,
   Radio,
   RefreshCw,
@@ -30,7 +31,6 @@ import {
   Coins,
   Wrench,
   X,
-  Zap,
 } from 'lucide-react';
 import { StationQrStickers } from './StationQrStickers';
 
@@ -521,7 +521,7 @@ export function WilpowerAdmin() {
         sub: openTicketsCount > 0 ? `${openTicketsCount} awaiting reply` : 'Driver support inbox',
         icon: MessageSquare,
       },
-      { id: 'sessions' as const, label: 'Sessions', sub: 'Live energy ledger', icon: Zap },
+      { id: 'sessions' as const, label: 'Sessions', sub: 'Live energy ledger', icon: Plug },
       { id: 'diagnostics' as const, label: 'OCPP 1.6J CSMS', sub: 'Commands & frames', icon: SlidersHorizontal },
       { id: 'security' as const, label: 'Security', sub: 'Credentials & access', icon: KeyRound },
     ],
@@ -740,7 +740,7 @@ export function WilpowerAdmin() {
                 <article className="wa-metric wa-metric-blue">
                   <div>
                     <span>CONNECTOR READY RATE</span>
-                    <Zap size={17} />
+                    <Plug size={17} />
                   </div>
                   <strong>{availableConnectors} / {totalConnectors}</strong>
                   <small>Outlet A (GB/T 160kW) & Outlet B (GB/T 160kW)</small>
@@ -901,7 +901,7 @@ export function WilpowerAdmin() {
                   {stations.map((station) => (
                     <div className="wa-table-row" key={station.id}>
                       <div className="wa-station-name">
-                        <div className="wa-station-icon"><Zap size={16} /></div>
+                        <div className="wa-station-icon"><Plug size={16} /></div>
                         <span>
                           <strong>{station.name}</strong>
                           <small>{station.stationId} · Pile ID: {station.pileNumber || '19046744073709551615'} · {station.address}</small>
@@ -1306,7 +1306,7 @@ export function WilpowerAdmin() {
                   </p>
                 </div>
                 <div className="wa-session-figure">
-                  <Zap size={22} />
+                  <Plug size={22} />
                   <strong>{(overview?.sessions.kwhDelivered ?? 0).toFixed(2)} kWh</strong>
                   <span>{formatGhs(overview?.sessions.currentCost ?? 0)} accrued</span>
                 </div>

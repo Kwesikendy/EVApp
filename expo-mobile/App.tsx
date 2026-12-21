@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   BackHandler,
   Linking,
+  PermissionsAndroid,
   Platform,
   StatusBar,
   StyleSheet,
@@ -33,6 +34,9 @@ function WilpowerShell() {
     }
 
     Location.requestForegroundPermissionsAsync().catch(() => {});
+    if (Platform.OS === 'android') {
+      PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA).catch(() => {});
+    }
   }, []);
 
   useEffect(() => {
@@ -58,6 +62,7 @@ function WilpowerShell() {
       url.startsWith('tel:') ||
       url.startsWith('mailto:') ||
       url.startsWith('whatsapp:') ||
+      url.startsWith('https://wa.me/') ||
       url.startsWith('https://maps.google.com') ||
       url.startsWith('https://www.google.com/maps')
     ) {
