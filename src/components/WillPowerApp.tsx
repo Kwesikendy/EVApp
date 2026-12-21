@@ -450,6 +450,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
   const [newVehiclePlate, setNewVehiclePlate] = useState('');
   const [newVehicleConnector, setNewVehicleConnector] = useState<'CCS2' | 'GB/T' | 'Type2' | 'CHAdeMO'>('CCS2');
   const [newVehicleBattery, setNewVehicleBattery] = useState('75');
+  const [showAddVehicle, setShowAddVehicle] = useState(false);
 
   const selectedStation = useMemo(
     () => stations.find((station) => station.id === selectedStationId || station.stationId === selectedStationId) || stations[0] || defaultStation,
@@ -705,6 +706,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
     setNewVehicleMake('');
     setNewVehicleModel('');
     setNewVehiclePlate('');
+    setShowAddVehicle(false);
   }
 
   function removeDraftVehicle(id: string) {
@@ -2372,36 +2374,13 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
           <div className="wp-modal wp-profile-modal">
             <div className="wp-modal-heading">
               <div>
-                <span className="wp-kicker">DRIVER PROFILE & GARAGE</span>
+                <span className="wp-kicker">DRIVER PROFILE</span>
                 <h2>{driver.displayName || 'Driver'}</h2>
               </div>
               <button type="button" className="wp-icon-button" onClick={() => setProfileOpen(false)}>
                 <X size={16} />
               </button>
             </div>
-
-            <button
-              type="button"
-              className="wp-profile-support-card"
-              onClick={() => {
-                setProfileOpen(false);
-                setView('support');
-              }}
-            >
-              <div className="wp-profile-support-icon">
-                <LifeBuoy size={18} />
-              </div>
-              <div className="wp-profile-support-copy">
-                <strong>
-                  Help &amp; Support
-                  {unreadSupportCount > 0 && (
-                    <span className="wp-profile-support-badge">{unreadSupportCount} new reply</span>
-                  )}
-                </strong>
-                <span>WhatsApp / Call 054 644 6521 · info@wilpowerevhub.com · Support Tickets</span>
-              </div>
-              <ChevronRight size={17} />
-            </button>
 
             <form onSubmit={saveProfileChanges}>
               <div className="wp-profile-avatar-row">
@@ -2520,65 +2499,85 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
               <div className="wp-garage-box">
                 <div className="wp-garage-head">
                   <div>
-                    <span className="wp-kicker">REGISTERED VEHICLES</span>
-                    <strong>EV Garage ({profileVehicles.length})</strong>
+                    <span className="wp-kicker">MY VEHICLES</span>
+                    <strong>Saved EVs ({profileVehicles.length})</strong>
                   </div>
+                  <button
+                    type="button"
+                    className="wp-outline-button wp-garage-add-toggle"
+                    onClick={() => setShowAddVehicle((open) => !open)}
+                  >
+                    {showAddVehicle ? <X size={13} /> : <Plus size={13} />}
+                    <span>{showAddVehicle ? 'Cancel' : 'Add Vehicle'}</span>
+                  </button>
                 </div>
 
                 <div className="wp-vehicle-list">
-                  {profileVehicles.map((vehicle) => (
-                    <div className="wp-vehicle-pill" key={vehicle.id}>
-                      <div>
-                        <strong>{vehicle.make} {vehicle.model}</strong>
-                        <span>{vehicle.licensePlate} · {vehicle.connectorType} · {vehicle.batteryCapacityKwh} kWh</span>
+                  {profileVehicles.map((vehicle) => {
+                    const plateClean =
+                      vehicle.licensePlate &&
+                      !['NONE', 'NO PLATE'].includes(vehicle.licensePlate.trim().toUpperCase())
+                        ? vehicle.licensePlate.trim()
+                        : null;
+                    return (
+                      <div className="wp-vehicle-pill" key={vehicle.id}>
+                        <div>
+                          <strong>{vehicle.make} {vehicle.model}</strong>
+                          <span>
+                            {plateClean ? `${plateClean} · ` : ''}
+                            {vehicle.connectorType} · {vehicle.batteryCapacityKwh} kWh
+                          </span>
+                        </div>
+                        {profileVehicles.length > 1 && (
+                          <button type="button" onClick={() => removeDraftVehicle(vehicle.id)} title="Remove vehicle">
+                            <Trash2 size={14} />
+                          </button>
+                        )}
                       </div>
-                      {profileVehicles.length > 1 && (
-                        <button type="button" onClick={() => removeDraftVehicle(vehicle.id)} title="Remove vehicle">
-                          <Trash2 size={14} />
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
-                <div className="wp-vehicle-add-grid">
-                  <input
-                    value={newVehicleMake}
-                    onChange={(e) => setNewVehicleMake(e.target.value)}
-                    placeholder="Make (e.g. BYD)"
-                  />
-                  <input
-                    value={newVehicleModel}
-                    onChange={(e) => setNewVehicleModel(e.target.value)}
-                    placeholder="Model (e.g. Dolphin)"
-                  />
-                  <input
-                    value={newVehiclePlate}
-                    onChange={(e) => setNewVehiclePlate(e.target.value.toUpperCase())}
-                    placeholder="Plate (GT-1024-26)"
-                  />
-                  <select
-                    value={newVehicleConnector}
-                    onChange={(e) => setNewVehicleConnector(e.target.value as any)}
-                  >
-                    <option value="CCS2">CCS2</option>
-                    <option value="GB/T">GB/T</option>
-                    <option value="Type2">Type 2</option>
-                    <option value="CHAdeMO">CHAdeMO</option>
-                  </select>
-                  <input
-                    type="number"
-                    min="20"
-                    max="250"
-                    value={newVehicleBattery}
-                    onChange={(e) => setNewVehicleBattery(e.target.value)}
-                    placeholder="kWh"
-                  />
-                  <button type="button" className="wp-outline-button" onClick={addDraftVehicle}>
-                    <Plus size={14} />
-                    <span>Add EV</span>
-                  </button>
-                </div>
+                {showAddVehicle && (
+                  <div className="wp-vehicle-add-grid">
+                    <input
+                      value={newVehicleMake}
+                      onChange={(e) => setNewVehicleMake(e.target.value)}
+                      placeholder="Make (e.g. BYD)"
+                    />
+                    <input
+                      value={newVehicleModel}
+                      onChange={(e) => setNewVehicleModel(e.target.value)}
+                      placeholder="Model (e.g. Dolphin)"
+                    />
+                    <input
+                      value={newVehiclePlate}
+                      onChange={(e) => setNewVehiclePlate(e.target.value.toUpperCase())}
+                      placeholder="Plate (e.g. GT-1024-26)"
+                    />
+                    <select
+                      value={newVehicleConnector}
+                      onChange={(e) => setNewVehicleConnector(e.target.value as any)}
+                    >
+                      <option value="GB/T">GB/T</option>
+                      <option value="CCS2">CCS2</option>
+                      <option value="Type2">Type 2</option>
+                      <option value="CHAdeMO">CHAdeMO</option>
+                    </select>
+                    <input
+                      type="number"
+                      min="20"
+                      max="250"
+                      value={newVehicleBattery}
+                      onChange={(e) => setNewVehicleBattery(e.target.value)}
+                      placeholder="Battery kWh"
+                    />
+                    <button type="button" className="wp-outline-button" onClick={addDraftVehicle}>
+                      <Plus size={14} />
+                      <span>Save Vehicle</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               <button type="submit" className="wp-primary-button wp-primary-wide" disabled={profileBusy}>
@@ -2586,6 +2585,31 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 <Check size={17} />
               </button>
             </form>
+
+            <div className="wp-profile-support-footer">
+              <button
+                type="button"
+                className="wp-profile-support-card"
+                onClick={() => {
+                  setProfileOpen(false);
+                  setView('support');
+                }}
+              >
+                <div className="wp-profile-support-icon">
+                  <LifeBuoy size={18} />
+                </div>
+                <div className="wp-profile-support-copy">
+                  <strong>
+                    Help &amp; Support
+                    {unreadSupportCount > 0 && (
+                      <span className="wp-profile-support-badge">{unreadSupportCount} new reply</span>
+                    )}
+                  </strong>
+                  <span>WhatsApp / Call 054 644 6521 · info@wilpowerevhub.com · Support Tickets</span>
+                </div>
+                <ChevronRight size={17} />
+              </button>
+            </div>
           </div>
         </div>
       )}

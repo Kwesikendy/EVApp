@@ -1,5 +1,5 @@
-// Wilpower cache v14 — polished Driver Profile & EV Garage modal layout, teardrop map pin, and payment/history updates.
-const CACHE_NAME = 'wilpower-pwa-v14';
+// Wilpower cache v15 — Support at bottom of Profile, collapsible EV Garage, native OS camera permission bridge.
+const CACHE_NAME = 'wilpower-pwa-v15';
 
 const STATIC_ASSETS = [
   '/',

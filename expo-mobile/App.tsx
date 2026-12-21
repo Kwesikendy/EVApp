@@ -33,11 +33,75 @@ function WilpowerShell() {
       StatusBar.setBackgroundColor('#07110B');
     }
 
-    Location.requestForegroundPermissionsAsync().catch(() => {});
-    if (Platform.OS === 'android') {
-      PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA).catch(() => {});
-    }
+    // Request permissions sequentially so Android never drops the second OS dialog
+    (async () => {
+      try {
+        await Location.requestForegroundPermissionsAsync();
+      } catch {}
+      if (Platform.OS === 'android') {
+        try {
+          const already = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.CAMERA);
+          if (!already) {
+            await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA, {
+              title: 'Wilpower Camera Permission',
+              message: 'Allow Wilpower to use your camera to scan EV charger QR stickers.',
+              buttonPositive: 'Allow',
+              buttonNegative: 'Not now',
+            });
+          }
+        } catch {}
+      }
+    })();
   }, []);
+
+  const notifyWebViewCameraPermission = (granted: boolean, status: string) => {
+    const js = `
+      (function() {
+        window.dispatchEvent(new CustomEvent('wilpower-camera-permission', {
+          detail: ${JSON.stringify({ granted, status })}
+        }));
+      })();
+      true;
+    `;
+    webViewRef.current?.injectJavaScript(js);
+  };
+
+  const handleWebViewMessage = async (event: { nativeEvent: { data?: string } }) => {
+    const raw = event?.nativeEvent?.data;
+    if (!raw) return;
+    let payload: any = null;
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (payload?.type === 'REQUEST_CAMERA_PERMISSION') {
+      if (Platform.OS === 'android') {
+        try {
+          const already = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.CAMERA);
+          if (already) {
+            notifyWebViewCameraPermission(true, 'granted');
+            return;
+          }
+          const result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA, {
+            title: 'Wilpower Camera Permission',
+            message: 'Allow Wilpower to use your camera to scan EV charger QR stickers.',
+            buttonPositive: 'Allow',
+            buttonNegative: 'Deny',
+          });
+          notifyWebViewCameraPermission(result === PermissionsAndroid.RESULTS.GRANTED, String(result));
+        } catch {
+          notifyWebViewCameraPermission(false, 'error');
+        }
+      } else {
+        notifyWebViewCameraPermission(true, 'ios_webview');
+      }
+      return;
+    }
+    if (payload?.type === 'OPEN_APP_SETTINGS') {
+      Linking.openSettings().catch(() => {});
+    }
+  };
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
@@ -89,6 +153,8 @@ function WilpowerShell() {
         geolocationEnabled={true}
         allowsInlineMediaPlayback={true}
         mediaPlaybackRequiresUserAction={false}
+        mediaCapturePermissionGrantType="grant"
+        onMessage={handleWebViewMessage}
         pullToRefreshEnabled={true}
         contentInsetAdjustmentBehavior="never"
         injectedJavaScriptBeforeContentLoaded={`

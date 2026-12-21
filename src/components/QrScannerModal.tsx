@@ -58,7 +58,8 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
   const [scanError, setScanError] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraBusy, setCameraBusy] = useState(false);
-  const [needsUserPrompt, setNeedsUserPrompt] = useState(false);
+  const [permanentlyDenied, setPermanentlyDenied] = useState(false);
+  const nativeBridgeRespondedRef = useRef(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -72,7 +73,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
       setScanned(initialScan || null);
       setScanError(null);
       setCameraError(null);
-      setNeedsUserPrompt(false);
+      setPermanentlyDenied(false);
       if (initialScan) {
         setMode('camera');
       }
@@ -131,10 +132,9 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     stopCamera();
     setCameraError(null);
     setScanError(null);
-    setNeedsUserPrompt(false);
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraError('Live camera scanning is not available in this app/browser. Use Upload QR Photo or Enter Code below.');
+      setCameraError('Live camera scanning is not available on this device. Use Upload QR Photo or Type Code below.');
       return;
     }
 
@@ -166,15 +166,19 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
         await video.play().catch(() => {});
         setCameraReady(true);
         setCameraBusy(false);
+        setPermanentlyDenied(false);
         scanFrameLoop();
       }
     } catch (err: any) {
       if (!activeRef.current) return;
       setCameraBusy(false);
       const name = err?.name || '';
+      const isNativeWebView = Boolean((window as any).ReactNativeWebView?.postMessage);
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         setCameraError(
-          'Camera access was not granted yet. Tap "Allow Camera Access" below (or enable Camera in your browser/app permissions), or use Upload QR Photo.'
+          isNativeWebView
+            ? 'Camera permission is currently blocked for this app. Update to the latest Wilpower app build or enable Camera in your phone App Settings, or use Upload QR Photo.'
+            : 'Camera permission was blocked by your browser. Tap the lock icon in your browser address bar to allow Camera, or use Upload QR Photo.'
         );
       } else {
         setCameraError('Could not open camera on this device. You can upload a QR photo or type the charger code below.');
@@ -182,39 +186,59 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     }
   };
 
+  const requestSystemCameraAndStart = () => {
+    setCameraError(null);
+    setScanError(null);
+    const rnBridge = (window as any).ReactNativeWebView;
+    if (rnBridge && typeof rnBridge.postMessage === 'function') {
+      nativeBridgeRespondedRef.current = false;
+      setCameraBusy(true);
+      try {
+        rnBridge.postMessage(JSON.stringify({ type: 'REQUEST_CAMERA_PERMISSION' }));
+      } catch {}
+      // Fallback if running on an older installed app binary that doesn't listen for REQUEST_CAMERA_PERMISSION
+      window.setTimeout(() => {
+        if (!nativeBridgeRespondedRef.current) {
+          void startCamera();
+        }
+      }, 900);
+      return;
+    }
+    void startCamera();
+  };
+
+  useEffect(() => {
+    const onNativePerm = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail || {};
+      nativeBridgeRespondedRef.current = true;
+      if (detail.granted) {
+        setPermanentlyDenied(false);
+        void startCamera();
+      } else {
+        setCameraBusy(false);
+        const neverAsk = detail.status === 'never_ask_again';
+        setPermanentlyDenied(neverAsk);
+        setCameraError(
+          neverAsk
+            ? 'Camera access was permanently disabled in Android settings. Tap "Open App Settings" below to enable Camera.'
+            : 'Camera access was denied. Tap "Request System Permission" below to allow Wilpower to scan QR codes.'
+        );
+      }
+    };
+    window.addEventListener('wilpower-camera-permission', onNativePerm);
+    return () => window.removeEventListener('wilpower-camera-permission', onNativePerm);
+  }, []);
+
   useEffect(() => {
     if (!open || scanned || mode !== 'camera') {
       stopCamera();
       return;
     }
 
-    let cancelled = false;
-    async function initCameraOrPrompt() {
-      // Check browser permission status first when supported
-      try {
-        if (navigator.permissions && navigator.permissions.query) {
-          const status = await navigator.permissions.query({ name: 'camera' as PermissionName });
-          if (cancelled) return;
-          if (status.state === 'granted') {
-            void startCamera();
-            return;
-          }
-          // For 'prompt' or 'denied', show a crisp user-gesture button so iOS/Android always show the native permission dialog!
-          setNeedsUserPrompt(true);
-          return;
-        }
-      } catch {
-        // Permissions API not supported (e.g. iOS Safari) — show explicit user-tap button so getUserMedia fires directly from user gesture
-      }
-      if (!cancelled) {
-        setNeedsUserPrompt(true);
-      }
-    }
-
-    void initCameraOrPrompt();
+    // Trigger real OS / browser camera permission immediately when Scan QR opens
+    requestSystemCameraAndStart();
 
     return () => {
-      cancelled = true;
       stopCamera();
     };
   }, [open, scanned, mode]);
@@ -367,41 +391,43 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                     <span className="c-bl" />
                     <span className="c-br" />
                   </div>
-                  {!cameraReady && !cameraError && needsUserPrompt && !cameraBusy && (
-                    <div className="wp-qr-overlay-msg">
-                      <Camera size={26} />
-                      <strong>Camera Permission Required</strong>
-                      <span>Allow Wilpower to use your rear camera to scan charger QR stickers.</span>
-                      <button
-                        type="button"
-                        className="wp-primary-button"
-                        style={{ marginTop: 6 }}
-                        onClick={() => void startCamera()}
-                      >
-                        <Camera size={15} />
-                        <span>Allow Camera &amp; Scan</span>
-                      </button>
-                    </div>
-                  )}
                   {!cameraReady && !cameraError && cameraBusy && (
                     <div className="wp-qr-overlay-msg">
                       <QrCode size={22} />
-                      <span>Requesting camera access...</span>
+                      <span>Opening camera...</span>
                     </div>
                   )}
                   {cameraError && (
                     <div className="wp-qr-overlay-msg is-error">
                       <AlertTriangle size={22} />
                       <span>{cameraError}</span>
-                      <button
-                        type="button"
-                        className="wp-primary-button"
-                        style={{ marginTop: 8 }}
-                        onClick={() => void startCamera()}
-                      >
-                        <Camera size={15} />
-                        <span>Allow Camera Access</span>
-                      </button>
+                      {permanentlyDenied ? (
+                        <button
+                          type="button"
+                          className="wp-primary-button"
+                          style={{ marginTop: 8 }}
+                          onClick={() => {
+                            try {
+                              (window as any).ReactNativeWebView?.postMessage(
+                                JSON.stringify({ type: 'OPEN_APP_SETTINGS' })
+                              );
+                            } catch {}
+                          }}
+                        >
+                          <Camera size={15} />
+                          <span>Open App Settings</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="wp-primary-button"
+                          style={{ marginTop: 8 }}
+                          onClick={() => requestSystemCameraAndStart()}
+                        >
+                          <Camera size={15} />
+                          <span>Try Again</span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

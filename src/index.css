@@ -5360,6 +5360,26 @@ html[data-wp-theme='light'] .wp-profile-avatar-row {
   width: 100%;
   justify-content: center;
 }
+.wp-garage-add-toggle {
+  min-height: 34px !important;
+  padding: 0 11px !important;
+  font-size: 12px !important;
+  border-radius: 10px !important;
+  font-weight: 700;
+  gap: 5px !important;
+}
+.wp-profile-support-footer {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+html[data-wp-theme='mint'] .wp-profile-support-footer,
+html[data-wp-theme='light'] .wp-profile-support-footer {
+  border-top-color: rgba(14, 33, 21, 0.12);
+}
+.wp-profile-support-footer .wp-profile-support-card {
+  margin: 0 !important;
+}
 @media (max-width: 600px) {
   .wp-profile-grid {
     grid-template-columns: 1fr;
