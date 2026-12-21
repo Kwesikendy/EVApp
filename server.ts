@@ -364,8 +364,174 @@ const FLEET_ACCOUNT: FleetAccount = {
   ],
 };
 
-// Active Session state
+// Active Session state (supports concurrent sessions across Station 1 Outlet A/B & Station 2)
+const ACTIVE_SESSIONS = new Map<string, ActiveTelemetrySession>();
 let ACTIVE_SESSION: ActiveTelemetrySession | null = null;
+
+function sessionMapKey(stationId: string, connectorId: number): string {
+  return `${stationId}:${connectorId}`;
+}
+
+function syncPrimaryActiveSession(): void {
+  const iter = ACTIVE_SESSIONS.values().next();
+  ACTIVE_SESSION = iter.done ? null : iter.value;
+}
+
+function putActiveSession(session: ActiveTelemetrySession): void {
+  ACTIVE_SESSIONS.set(sessionMapKey(session.stationId, session.connectorId), session);
+  ACTIVE_SESSION = session;
+}
+
+function deleteActiveSession(session: ActiveTelemetrySession | null | undefined): void {
+  if (!session) return;
+  ACTIVE_SESSIONS.delete(sessionMapKey(session.stationId, session.connectorId));
+  syncPrimaryActiveSession();
+}
+
+function findActiveSession(opts: {
+  chargeBoxId?: string;
+  stationId?: string;
+  connectorId?: number;
+  transactionId?: number;
+  phoneNumber?: string;
+  sessionId?: string;
+} = {}): ActiveTelemetrySession | null {
+  const all = Array.from(ACTIVE_SESSIONS.values());
+  if (all.length === 0) return null;
+  if (opts.sessionId) {
+    const byId = all.find((ses) => ses.sessionId === opts.sessionId);
+    if (byId) return byId;
+  }
+  if (opts.transactionId !== undefined) {
+    const byTx = all.find((ses) => ses.transactionId === opts.transactionId);
+    if (byTx) return byTx;
+  }
+  const targetBox = opts.chargeBoxId || opts.stationId;
+  if (targetBox && opts.connectorId !== undefined) {
+    const exact = ACTIVE_SESSIONS.get(sessionMapKey(targetBox, opts.connectorId));
+    if (exact) return exact;
+  }
+  if (opts.phoneNumber) {
+    const norm = normalizeGhanaPhoneNumber(opts.phoneNumber);
+    const byDriver = all.find(
+      (ses) => ses.driverPhone && normalizeGhanaPhoneNumber(ses.driverPhone) === norm
+    );
+    if (byDriver) return byDriver;
+  }
+  if (targetBox) {
+    const byBox = all.find((ses) => ses.stationId === targetBox || ses.chargeBoxId === targetBox);
+    if (byBox) return byBox;
+  }
+  return all[0] || null;
+}
+
+function sanitizeOcppIdTag(driverPhone: string, rawTag?: string): string {
+  const phoneDigits = String(driverPhone || '').replace(/\D/g, '');
+  if (phoneDigits.length >= 9) {
+    return `WP${phoneDigits.slice(-9)}`;
+  }
+  const cleaned = String(rawTag || 'WILPOWER01').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 20);
+  return cleaned || 'WILPOWER01';
+}
+
+function finalizeAndSettleSession(
+  session: ActiveTelemetrySession,
+  reason: OcppStopReason,
+  meterStopWh?: number
+): { session: ActiveTelemetrySession; actualCost: number; refundedAmount: number } {
+  const finished: ActiveTelemetrySession = { ...session };
+  const rate = finished.tariffPerKwh || 5.0;
+  if (meterStopWh !== undefined && finished.meterStartWh !== undefined && meterStopWh >= finished.meterStartWh) {
+    const deltaKwh = Math.max(0, (meterStopWh - finished.meterStartWh) / 1000);
+    if (deltaKwh > 0 || finished.isRealHardware) {
+      finished.kwhDelivered = Number(deltaKwh.toFixed(3));
+      finished.accruedCost = Number((finished.kwhDelivered * rate).toFixed(2));
+    }
+    finished.meterStopWh = meterStopWh;
+  }
+  // Never charge a driver more than their selected/held target budget
+  const cappedCost =
+    !finished.isFleetSession && finished.preauthHoldAmount > 0
+      ? Number(Math.min(finished.accruedCost, finished.preauthHoldAmount).toFixed(2))
+      : Number(finished.accruedCost.toFixed(2));
+  finished.accruedCost = cappedCost;
+  finished.stopReason = reason;
+  finished.status = 'Completed';
+
+  const station = STATIONS.find((st) => st.stationId === finished.stationId);
+  const connector = station?.connectors.find((c) => c.connectorId === finished.connectorId);
+  if (connector) {
+    connector.status = 'Available';
+    connector.errorCode = 'NoError';
+    connector.currentPowerKw = 0;
+  }
+
+  let refundedAmount = 0;
+  const driverPhone = finished.driverPhone || '';
+  if (driverPhone && !finished.isFleetSession && finished.preauthHoldAmount > 0) {
+    refundedAmount = Number(Math.max(0, finished.preauthHoldAmount - cappedCost).toFixed(2));
+    settleAndReleaseEscrow(driverPhone, cappedCost, finished.preauthHoldAmount, {
+      sessionId: finished.sessionId,
+      kwhDelivered: finished.kwhDelivered,
+      stationName: station?.name || finished.stationName,
+    });
+  } else if (finished.isFleetSession) {
+    FLEET_ACCOUNT.currentUtilization += cappedCost;
+  }
+
+  deleteActiveSession(session);
+  return { session: finished, actualCost: cappedCost, refundedAmount };
+}
+
+function checkAndTriggerTargetAutoStop(session: ActiveTelemetrySession): void {
+  if (!session || session.status !== 'Charging' || session.autoStopTriggered) return;
+  const hitKwhTarget = Boolean(
+    session.targetKwh && session.targetKwh > 0 && session.kwhDelivered >= session.targetKwh
+  );
+  const hitCostTarget = Boolean(
+    session.targetCostGhs && session.targetCostGhs > 0 && session.accruedCost >= session.targetCostGhs
+  );
+  const hitHoldCeiling = Boolean(
+    session.driverPhone &&
+      !session.isFleetSession &&
+      session.preauthHoldAmount > 0 &&
+      session.accruedCost >= session.preauthHoldAmount
+  );
+
+  if (!hitKwhTarget && !hitCostTarget && !hitHoldCeiling) return;
+  session.autoStopTriggered = true;
+
+  const hasRealSocket = ocpp16Engine
+    .getConnectedChargePoints()
+    .some((cp) => cp.chargeBoxId === session.stationId);
+
+  if (hasRealSocket) {
+    const txId =
+      session.transactionId ||
+      ocpp16Engine.getLastTransactionId(session.stationId, session.connectorId) ||
+      1;
+    console.log(
+      `[OCPP Auto-Stop] Target reached on ${session.stationId} Outlet ${session.connectorId} (${session.kwhDelivered} kWh / GH₵ ${session.accruedCost}). Sending RemoteStopTransaction (tx=${txId}).`
+    );
+    ocpp16Engine
+      .dispatchCentralSystemCommand(session.stationId, 'RemoteStopTransaction', {
+        transactionId: txId,
+      })
+      .catch((err) => {
+        console.warn('[OCPP Auto-Stop] RemoteStopTransaction dispatch warning:', err?.message || err);
+      });
+    // Safety fallback: if hardware does not send StopTransaction within 8s, finalize cleanly so funds never remain held
+    const sessionIdSnap = session.sessionId;
+    setTimeout(() => {
+      const stillOpen = findActiveSession({ sessionId: sessionIdSnap });
+      if (stillOpen) {
+        finalizeAndSettleSession(stillOpen, 'Remote');
+      }
+    }, 8000);
+  } else {
+    finalizeAndSettleSession(session, 'Remote');
+  }
+}
 
 // Real-time OCPP 1.6 Edition 2 Messages Audit Trail
 // ChargeLink GH — MaxPower VCP160 @ Greenwood Event Center, Kumasi
@@ -458,9 +624,19 @@ let SIMULATION_SPEED = 1;
 // Instantiate OCPP 1.6 Edition 2 Central System Engine
 const ocpp16Engine = new Ocpp16Engine({
   getStations: () => STATIONS,
-  getActiveSession: () => ACTIVE_SESSION,
+  getActiveSession: (chargeBoxId, connectorId, transactionId) =>
+    findActiveSession({ chargeBoxId, connectorId, transactionId }),
+  getAllActiveSessions: () => Array.from(ACTIVE_SESSIONS.values()),
   setActiveSession: (session) => {
-    ACTIVE_SESSION = session;
+    if (session) {
+      putActiveSession(session);
+    } else {
+      ACTIVE_SESSIONS.clear();
+      ACTIVE_SESSION = null;
+    }
+  },
+  onMeterValuesUpdate: (session) => {
+    checkAndTriggerTargetAutoStop(session);
   },
   getLogs: () => OCPP_LOGS,
   pushLog: (chargeBoxId, direction, action, payload, messageTypeId = 2, uniqueId) => {
@@ -490,25 +666,29 @@ const ocpp16Engine = new Ocpp16Engine({
     connector.reservationExpiryDate = undefined;
 
     // If an app-initiated session is already waiting on this exact station + connector,
-    // bind the physical charger's real OCPP transactionId without wiping driverPhone/escrow.
-    if (
-      ACTIVE_SESSION &&
-      ACTIVE_SESSION.stationId === station.stationId &&
-      ACTIVE_SESSION.connectorId === connector.connectorId
-    ) {
-      ACTIVE_SESSION.transactionId = transactionId;
-      ACTIVE_SESSION.idTag = idTag || ACTIVE_SESSION.idTag;
-      ACTIVE_SESSION.status = 'Charging';
-      return ACTIVE_SESSION;
+    // bind the physical charger's real OCPP transactionId without wiping driverPhone/targetKwh/escrow.
+    const existing = findActiveSession({
+      stationId: station.stationId,
+      connectorId: connector.connectorId,
+    });
+    if (existing && existing.stationId === station.stationId && existing.connectorId === connector.connectorId) {
+      existing.transactionId = transactionId;
+      existing.idTag = idTag || existing.idTag;
+      existing.status = 'Charging';
+      return existing;
     }
 
     const driverPhone = '';
     const wallet = getUserWallet(driverPhone);
-    const voltageV = 400.4;
-    const currentA = Number(((connector.currentPowerKw * 1000) / voltageV).toFixed(1));
-    const meterStartWh = 142500;
+    const hasRealSocket = ocpp16Engine
+      .getConnectedChargePoints()
+      .some((cp) => cp.chargeBoxId === station.stationId);
+    const voltageV = hasRealSocket ? 0 : 400.4;
+    const currentPowerKw = hasRealSocket ? 0 : Math.min(connector.maxPowerKw, 120);
+    const currentA = voltageV > 0 ? Number(((currentPowerKw * 1000) / voltageV).toFixed(1)) : 0;
+    const meterStartWh = hasRealSocket ? 0 : 142500;
 
-    ACTIVE_SESSION = {
+    const created: ActiveTelemetrySession = {
       sessionId: `ses-${Date.now()}`,
       transactionId,
       stationId: station.stationId,
@@ -521,19 +701,20 @@ const ocpp16Engine = new Ocpp16Engine({
       userId: driverPhone,
       driverPhone,
       isFleetSession: false,
+      isRealHardware: hasRealSocket,
       startTime: Date.now(),
       elapsedSeconds: 0,
       remainingMinutes: 24,
-      currentSocPercent: 28,
+      currentSocPercent: hasRealSocket ? 0 : 28,
       targetSocPercent: 85,
-      currentPowerKw: connector.currentPowerKw,
+      currentPowerKw,
       voltageV,
       currentA,
-      kwhDelivered: 0.05,
+      kwhDelivered: hasRealSocket ? 0 : 0.05,
       meterStartWh,
-      meterStopWh: meterStartWh + 50,
+      meterStopWh: hasRealSocket ? 0 : meterStartWh + 50,
       temperatureC: 34.5,
-      accruedCost: Number((0.05 * connector.tariffPerKwh).toFixed(2)),
+      accruedCost: hasRealSocket ? 0 : Number((0.05 * connector.tariffPerKwh).toFixed(2)),
       tariffPerKwh: connector.tariffPerKwh,
       cardBalanceGhs: wallet.availableBalance,
       currency: 'GHS',
@@ -542,216 +723,101 @@ const ocpp16Engine = new Ocpp16Engine({
       meterValuesLog: [
         {
           timestamp: new Date().toISOString(),
-          soc: 28,
-          powerKw: connector.currentPowerKw,
-          kwhTotal: 0.05,
+          soc: hasRealSocket ? 0 : 28,
+          powerKw: currentPowerKw,
+          kwhTotal: hasRealSocket ? 0 : 0.05,
         },
       ],
     };
-    return ACTIVE_SESSION;
+    putActiveSession(created);
+    return created;
   },
-  onRemoteStopSession: ({ reason, meterStopWh }) => {
-    if (!ACTIVE_SESSION) {
+  onRemoteStopSession: ({ chargeBoxId, connectorId, transactionId, reason, meterStopWh }) => {
+    const target = findActiveSession({ chargeBoxId, connectorId, transactionId });
+    if (!target) {
       return { session: null, totalCostGhs: 0 };
     }
-    const finished = { ...ACTIVE_SESSION };
-    if (meterStopWh !== undefined && finished.meterStartWh !== undefined) {
-      const deltaKwh = Math.max(0, (meterStopWh - finished.meterStartWh) / 1000);
-      if (deltaKwh > 0) {
-        finished.kwhDelivered = Number(deltaKwh.toFixed(3));
-        finished.accruedCost = Number((finished.kwhDelivered * (finished.tariffPerKwh || 5.00)).toFixed(2));
-      }
-      finished.meterStopWh = meterStopWh;
-    }
-    finished.stopReason = reason;
-    finished.status = 'Completed';
-
-    const station = STATIONS.find((s) => s.stationId === finished.stationId);
-    const connector = station?.connectors.find((c) => c.connectorId === finished.connectorId);
-    if (connector) {
-      connector.status = 'Available';
-      connector.errorCode = 'NoError';
-      connector.currentPowerKw = 0;
-    }
-
-    const driverPhone = finished.driverPhone || '';
-    if (driverPhone && !finished.isFleetSession && finished.preauthHoldAmount > 0) {
-      settleAndReleaseEscrow(driverPhone, finished.accruedCost, finished.preauthHoldAmount, {
-        sessionId: finished.sessionId,
-        kwhDelivered: finished.kwhDelivered,
-      });
-    }
-
-    ACTIVE_SESSION = null;
-    return { session: finished, totalCostGhs: finished.accruedCost };
+    const result = finalizeAndSettleSession(target, reason, meterStopWh);
+    return { session: result.session, totalCostGhs: result.actualCost };
   },
 });
 
-// Background session ticker: increments kWh and calculates real-time electrical telemetry
+// Background session ticker: updates simulated sessions and monitors real hardware target limits
 setInterval(() => {
-  if (ACTIVE_SESSION && ACTIVE_SESSION.status === 'Charging') {
-    ACTIVE_SESSION.elapsedSeconds += 1;
-    const isRealHardwareSession = ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === ACTIVE_SESSION?.stationId);
-    let kwhAdded = 0;
+  for (const session of Array.from(ACTIVE_SESSIONS.values())) {
+    if (session.status !== 'Charging') continue;
+    session.elapsedSeconds += 1;
 
-    // Only simulate synthetic kWh delivery when NO physical OCPP charger WebSocket is attached
+    const isRealHardwareSession =
+      Boolean(session.isRealHardware) ||
+      ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === session.stationId);
+
+    const currentStation = STATIONS.find((st) => st.stationId === session.stationId);
+    const connector = currentStation?.connectors.find((c) => c.connectorId === session.connectorId);
+    const rate = session.tariffPerKwh || connector?.tariffPerKwh || 5.0;
+    session.tariffPerKwh = rate;
+
+    // ONLY synthesize power/voltage/current/kWh when NO physical OCPP charger WebSocket is attached
     if (!isRealHardwareSession) {
-      if (ACTIVE_SESSION.currentSocPercent > 80) {
-        const taperRatio = Math.max(0.25, (100 - ACTIVE_SESSION.currentSocPercent) / 20);
-        ACTIVE_SESSION.currentPowerKw = Math.round(ACTIVE_SESSION.currentPowerKw * taperRatio * 10) / 10;
+      if (session.currentSocPercent > 80) {
+        const taperRatio = Math.max(0.25, (100 - session.currentSocPercent) / 20);
+        session.currentPowerKw = Math.round(session.currentPowerKw * taperRatio * 10) / 10;
       }
+      const kwhAdded = (session.currentPowerKw / 3600) * SIMULATION_SPEED;
+      session.kwhDelivered = +(session.kwhDelivered + kwhAdded).toFixed(4);
+      session.meterStopWh = Math.round((session.meterStartWh || 142500) + session.kwhDelivered * 1000);
+      session.voltageV = +(401.2 + Math.sin(session.elapsedSeconds / 2) * 1.8).toFixed(1);
+      session.currentA = +((session.currentPowerKw * 1000) / session.voltageV).toFixed(1);
+      session.temperatureC = +(
+        34.2 +
+        Math.min(9.5, session.elapsedSeconds * 0.03) +
+        Math.sin(session.elapsedSeconds / 4) * 0.4
+      ).toFixed(1);
 
-      kwhAdded = (ACTIVE_SESSION.currentPowerKw / 3600) * SIMULATION_SPEED;
-      ACTIVE_SESSION.kwhDelivered = +(ACTIVE_SESSION.kwhDelivered + kwhAdded).toFixed(4);
-      ACTIVE_SESSION.meterStopWh = Math.round(
-        (ACTIVE_SESSION.meterStartWh || 142500) + ACTIVE_SESSION.kwhDelivered * 1000
-      );
+      const targetCapacity = 75;
+      const socIncrement = (kwhAdded / targetCapacity) * 100;
+      if (session.currentSocPercent < session.targetSocPercent) {
+        session.currentSocPercent = Math.min(
+          session.targetSocPercent,
+          +(session.currentSocPercent + socIncrement).toFixed(2)
+        );
+      }
+      session.accruedCost = +(session.kwhDelivered * rate).toFixed(2);
     }
 
-    // Dynamic electrical characteristics (400V architecture with slight AC-to-DC grid ripple)
-    ACTIVE_SESSION.voltageV = +(401.2 + Math.sin(ACTIVE_SESSION.elapsedSeconds / 2) * 1.8).toFixed(1);
-    ACTIVE_SESSION.currentA = +((ACTIVE_SESSION.currentPowerKw * 1000) / ACTIVE_SESSION.voltageV).toFixed(1);
-    ACTIVE_SESSION.temperatureC = +(34.2 + Math.min(9.5, ACTIVE_SESSION.elapsedSeconds * 0.03) + Math.sin(ACTIVE_SESSION.elapsedSeconds / 4) * 0.4).toFixed(1);
-
-    // Estimate battery SoC increase (assuming standard 75 kWh battery pack)
-    const targetCapacity = 75; // kWh baseline
-    const socIncrement = (kwhAdded / targetCapacity) * 100;
-    if (ACTIVE_SESSION.currentSocPercent < ACTIVE_SESSION.targetSocPercent) {
-      ACTIVE_SESSION.currentSocPercent = Math.min(
-        ACTIVE_SESSION.targetSocPercent,
-        +(ACTIVE_SESSION.currentSocPercent + socIncrement).toFixed(2)
-      );
+    // Estimate remaining minutes based on chosen target kWh (or target SoC)
+    if (session.targetKwh && session.currentPowerKw > 0) {
+      const remKwh = Math.max(0, session.targetKwh - session.kwhDelivered);
+      session.remainingMinutes = Math.max(1, Math.round((remKwh / session.currentPowerKw) * 60));
+    } else if (session.currentPowerKw > 0) {
+      const remainingSoc = Math.max(0, session.targetSocPercent - session.currentSocPercent);
+      const remainingKwh = (remainingSoc / 100) * 75;
+      session.remainingMinutes = Math.max(1, Math.round((remainingKwh / session.currentPowerKw) * 60));
+    } else {
+      session.remainingMinutes = 0;
     }
 
-    const remainingSoc = Math.max(0, ACTIVE_SESSION.targetSocPercent - ACTIVE_SESSION.currentSocPercent);
-    const remainingKwh = (remainingSoc / 100) * targetCapacity;
-    ACTIVE_SESSION.remainingMinutes =
-      ACTIVE_SESSION.currentPowerKw > 0
-        ? Math.max(1, Math.round((remainingKwh / ACTIVE_SESSION.currentPowerKw) * 60))
-        : 0;
-
-    // Accrued cost calculation — ChargeLink GH standard tariff: GH₵ 5.00/kWh
-    const currentStation = STATIONS.find((s) => s.stationId === ACTIVE_SESSION?.stationId);
-    const connector = currentStation?.connectors.find(
-      (c) => c.connectorId === ACTIVE_SESSION?.connectorId
-    );
-    const rate = connector?.tariffPerKwh || ACTIVE_SESSION.tariffPerKwh || 5.00;
-    ACTIVE_SESSION.tariffPerKwh = rate;
-    ACTIVE_SESSION.accruedCost = +(ACTIVE_SESSION.kwhDelivered * rate).toFixed(2);
-
-    const driverWallet = ACTIVE_SESSION.driverPhone ? getUserWallet(ACTIVE_SESSION.driverPhone) : { availableBalance: 0, heldBalance: 0 };
-    ACTIVE_SESSION.cardBalanceGhs = Number(
-      Math.max(0, driverWallet.availableBalance + driverWallet.heldBalance - ACTIVE_SESSION.accruedCost).toFixed(2)
+    const driverWallet = session.driverPhone
+      ? getUserWallet(session.driverPhone)
+      : { availableBalance: 0, heldBalance: 0 };
+    session.cardBalanceGhs = Number(
+      Math.max(0, driverWallet.availableBalance + driverWallet.heldBalance - session.accruedCost).toFixed(2)
     );
 
-    // Auto-stop prepaid app session when driver's full prepaid balance + held escrow is consumed
-    const totalPrepaidBudget = driverWallet.availableBalance + driverWallet.heldBalance;
-    if (
-      ACTIVE_SESSION.driverPhone &&
-      !ACTIVE_SESSION.isFleetSession &&
-      ACTIVE_SESSION.preauthHoldAmount > 0 &&
-      totalPrepaidBudget > 0 &&
-      ACTIVE_SESSION.accruedCost >= totalPrepaidBudget
-    ) {
-      const finished = { ...ACTIVE_SESSION, stopReason: 'DeAuthorized' as OcppStopReason, status: 'Completed' as const };
-      if (connector) {
-        connector.status = 'Available';
-        connector.errorCode = 'NoError';
-        connector.currentPowerKw = 0;
-      }
-      settleAndReleaseEscrow(ACTIVE_SESSION.driverPhone, totalPrepaidBudget, ACTIVE_SESSION.preauthHoldAmount, {
-        sessionId: finished.sessionId,
-        kwhDelivered: finished.kwhDelivered,
-      });
-      ACTIVE_SESSION = null;
-      return;
-    }
+    // Automatically stop physical or simulated charger when chosen target kWh / budget is reached
+    checkAndTriggerTargetAutoStop(session);
 
-    // Add periodic MeterValue packet to telemetry log every 3 seconds
-    if (ACTIVE_SESSION.elapsedSeconds % 3 === 0) {
-      ACTIVE_SESSION.meterValuesLog.push({
+    // Simulated periodic MeterValues log (only when no physical charger is sending real frames)
+    if (!isRealHardwareSession && session.elapsedSeconds % 3 === 0) {
+      session.meterValuesLog.push({
         timestamp: new Date().toISOString(),
-        soc: Math.round(ACTIVE_SESSION.currentSocPercent * 10) / 10,
-        powerKw: Math.round(ACTIVE_SESSION.currentPowerKw * 10) / 10,
-        kwhTotal: Math.round(ACTIVE_SESSION.kwhDelivered * 1000) / 1000,
+        soc: Math.round(session.currentSocPercent * 10) / 10,
+        powerKw: Math.round(session.currentPowerKw * 10) / 10,
+        kwhTotal: Math.round(session.kwhDelivered * 1000) / 1000,
       });
-      if (ACTIVE_SESSION.meterValuesLog.length > 30) {
-        ACTIVE_SESSION.meterValuesLog.shift();
+      if (session.meterValuesLog.length > 30) {
+        session.meterValuesLog.shift();
       }
-
-      // Append OCPP 1.6 Edition 2 MeterValues.req to CSMS OCPP audit log
-      OCPP_LOGS.unshift({
-        id: `mv-${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        chargeBoxId: ACTIVE_SESSION.stationId,
-        direction: 'INCOMING',
-        action: 'MeterValues',
-        messageTypeId: 2,
-        uniqueId: `mv-${ACTIVE_SESSION.elapsedSeconds}`,
-        payload: {
-          connectorId: ACTIVE_SESSION.connectorId,
-          connectorLabel:
-            ACTIVE_SESSION.connectorLabel ||
-            (ACTIVE_SESSION.connectorId === 1 ? 'Outlet A' : 'Outlet B'),
-          transactionId: ACTIVE_SESSION.transactionId || 98421,
-          meterValue: [
-            {
-              timestamp: new Date().toISOString(),
-              sampledValue: [
-                {
-                  value: ACTIVE_SESSION.kwhDelivered.toFixed(3),
-                  context: 'Sample.Periodic',
-                  format: 'Raw',
-                  measurand: 'Energy.Active.Import.Register',
-                  location: 'Outlet',
-                  unit: 'kWh',
-                },
-                {
-                  value: ACTIVE_SESSION.currentPowerKw.toFixed(1),
-                  context: 'Sample.Periodic',
-                  format: 'Raw',
-                  measurand: 'Power.Active.Import',
-                  location: 'Outlet',
-                  unit: 'kW',
-                },
-                {
-                  value: ACTIVE_SESSION.currentSocPercent.toFixed(1),
-                  context: 'Sample.Periodic',
-                  format: 'Raw',
-                  measurand: 'SoC',
-                  location: 'EV',
-                  unit: 'Percent',
-                },
-                {
-                  value: ACTIVE_SESSION.voltageV.toString(),
-                  context: 'Sample.Periodic',
-                  format: 'Raw',
-                  measurand: 'Voltage',
-                  location: 'Outlet',
-                  unit: 'V',
-                },
-                {
-                  value: ACTIVE_SESSION.currentA.toString(),
-                  context: 'Sample.Periodic',
-                  format: 'Raw',
-                  measurand: 'Current.Import',
-                  location: 'Outlet',
-                  unit: 'A',
-                },
-                {
-                  value: (ACTIVE_SESSION.temperatureC || 35.0).toFixed(1),
-                  context: 'Sample.Periodic',
-                  format: 'Raw',
-                  measurand: 'Temperature',
-                  location: 'Body',
-                  unit: 'Celsius',
-                },
-              ],
-            },
-          ],
-        },
-      });
-      if (OCPP_LOGS.length > 80) OCPP_LOGS.pop();
     }
   }
 }, 1000);
@@ -1549,9 +1615,24 @@ app.get('/api/fleet', (_req, res) => {
   res.json(FLEET_ACCOUNT);
 });
 
-// Active Session
-app.get('/api/session/active', (_req, res) => {
-  res.json({ session: ACTIVE_SESSION });
+// Active Session (scoped to requesting driver when phoneNumber is provided, plus all active sessions)
+app.get('/api/session/active', (req, res) => {
+  const phone =
+    typeof req.query.phoneNumber === 'string'
+      ? req.query.phoneNumber.trim()
+      : typeof req.query.phone === 'string'
+        ? req.query.phone.trim()
+        : '';
+  const all = Array.from(ACTIVE_SESSIONS.values());
+  let driverSession: ActiveTelemetrySession | null = null;
+  if (phone) {
+    const norm = normalizeGhanaPhoneNumber(phone);
+    driverSession =
+      all.find((ses) => ses.driverPhone && normalizeGhanaPhoneNumber(ses.driverPhone) === norm) || null;
+  } else {
+    driverSession = all[0] || null;
+  }
+  res.json({ session: driverSession, sessions: all });
 });
 
 // ==========================================
@@ -1723,19 +1804,25 @@ app.post('/api/ocpp/unlock', async (req, res) => {
   }
 });
 
-// OCPP Remote Start Transaction with Dynamic Prepaid Escrow Hold (min GH₵ 5.00, up to GH₵ 25.00)
+// OCPP Remote Start Transaction with Driver-Chosen Energy (kWh) & Exact Price Reservation
 app.post(['/api/ocpp/remote-start', '/api/charge/start'], async (req, res) => {
-  const { stationId, connectorId, isFleet, vin, preauthHoldAmount = 25, phoneNumber, idTag } = req.body;
+  const {
+    stationId,
+    connectorId,
+    targetKwh: rawTargetKwh,
+    targetAmountGhs: rawTargetAmountGhs,
+    isFleet,
+    vin,
+    preauthHoldAmount,
+    phoneNumber,
+    idTag,
+  } = req.body || {};
   const driverPhone = typeof phoneNumber === 'string' ? phoneNumber.trim() : '';
 
-  if (ACTIVE_SESSION) {
-    res.status(400).json({ error: 'An active charging session is already in progress' });
-    return;
-  }
-
-  const station = STATIONS.find(
-    (s) => s.stationId === stationId || s.id === stationId || s.pileNumber === stationId
-  ) || STATIONS[0];
+  const station =
+    STATIONS.find(
+      (st) => st.stationId === stationId || st.id === stationId || st.pileNumber === stationId
+    ) || STATIONS[0];
   if (!station) {
     res.status(404).json({ error: 'Station not found' });
     return;
@@ -1743,66 +1830,124 @@ app.post(['/api/ocpp/remote-start', '/api/charge/start'], async (req, res) => {
 
   if (!station.isOnline) {
     res.status(409).json({
-      error: `${station.name} (${station.stationId}) is currently offline and unavailable for charging.`,
+      error: `${station.name} is currently offline and unavailable for charging.`,
     });
     return;
   }
 
-  // OCPP 1.6J: 'Preparing' means the EV cable is physically plugged in and ready for RemoteStartTransaction!
+  // OCPP 1.6J: 'Preparing' means the EV cable is physically plugged in and ready for RemoteStartTransaction
   const startableStatuses = new Set(['Available', 'Preparing', 'Reserved']);
   const connector =
     station.connectors.find((c) => c.connectorId === Number(connectorId) || c.id === Number(connectorId)) ||
     station.connectors.find((c) => startableStatuses.has(c.status)) ||
     station.connectors[0];
   if (!connector) {
-    res.status(404).json({ error: 'Connector not found' });
+    res.status(404).json({ error: 'Outlet not found' });
+    return;
+  }
+
+  const existingOnConnector = ACTIVE_SESSIONS.get(sessionMapKey(station.stationId, connector.connectorId));
+  if (existingOnConnector) {
+    res.status(409).json({
+      error: `${connector.label || `Outlet ${connector.connectorId}`} on ${station.name} is already in use.`,
+    });
     return;
   }
 
   if (!startableStatuses.has(connector.status)) {
-    res.status(400).json({ error: `Connector ${connector.connectorId} is currently ${connector.status}` });
+    res.status(400).json({
+      error: `${connector.label || `Outlet ${connector.connectorId}`} is currently ${connector.status}.`,
+    });
     return;
   }
 
-  // Dynamic prepaid escrow hold: minimum GH₵ 5.00 so any top-up >= GH₵ 5.00 starts charging right away
-  const MIN_START_BALANCE = 5;
-  const maxHold = Math.max(MIN_START_BALANCE, Number(preauthHoldAmount) || 25);
+  const userProfile = driverPhone ? getUserProfile(driverPhone) : undefined;
+  const effectiveTariff = Number(
+    (userProfile?.customTariffPerKwh && userProfile.customTariffPerKwh > 0
+      ? userProfile.customTariffPerKwh
+      : connector.tariffPerKwh || 5.0
+    ).toFixed(2)
+  );
+
+  // Resolve exact driver-requested energy (kWh) and exact Ghana Cedi hold so we NEVER deduct the whole wallet
+  let targetKwh: number | undefined;
+  let targetCostGhs = 0;
   let effectiveHoldAmount = 0;
 
   if (!isFleet) {
     const preWallet = getUserWallet(driverPhone);
-    if (preWallet.availableBalance < MIN_START_BALANCE) {
+    const parsedKwh = Number(rawTargetKwh);
+    const parsedAmount = Number(rawTargetAmountGhs);
+
+    if (Number.isFinite(parsedKwh) && parsedKwh > 0) {
+      targetKwh = Number(Math.min(250, Math.max(0.5, parsedKwh)).toFixed(2));
+      targetCostGhs = Number((targetKwh * effectiveTariff).toFixed(2));
+      effectiveHoldAmount = targetCostGhs;
+    } else if (Number.isFinite(parsedAmount) && parsedAmount > 0) {
+      targetCostGhs = Number(Math.max(2.5, parsedAmount).toFixed(2));
+      targetKwh = Number((targetCostGhs / effectiveTariff).toFixed(2));
+      effectiveHoldAmount = targetCostGhs;
+    } else {
+      const minStart = 5;
+      const requestedHold = Math.max(minStart, Number(preauthHoldAmount) || 25);
+      if (preWallet.availableBalance < minStart) {
+        res.status(402).json({
+          error: `Minimum GH₵ ${minStart.toFixed(2)} wallet balance required to start charging. Available: GH₵ ${preWallet.availableBalance.toFixed(2)}.`,
+          required: minStart,
+          available: preWallet.availableBalance,
+          shortfall: Number(Math.max(0, minStart - preWallet.availableBalance).toFixed(2)),
+          message: `Please top up at least GH₵ ${minStart.toFixed(2)} via Mobile Money or Card to start charging.`,
+        });
+        return;
+      }
+      effectiveHoldAmount = Number(Math.min(requestedHold, preWallet.availableBalance).toFixed(2));
+      targetCostGhs = effectiveHoldAmount;
+      targetKwh = Number((effectiveHoldAmount / effectiveTariff).toFixed(2));
+    }
+
+    if (preWallet.availableBalance < effectiveHoldAmount) {
+      const shortfall = Number((effectiveHoldAmount - preWallet.availableBalance).toFixed(2));
       res.status(402).json({
-        error: `Minimum GH₵ ${MIN_START_BALANCE.toFixed(2)} wallet balance required to start charging. Available: GH₵ ${preWallet.availableBalance.toFixed(2)}.`,
-        required: MIN_START_BALANCE,
+        error: `You selected ${targetKwh?.toFixed(2)} kWh (GH₵ ${effectiveHoldAmount.toFixed(2)}), but your wallet balance is GH₵ ${preWallet.availableBalance.toFixed(2)}. Top up GH₵ ${shortfall.toFixed(2)} to start.`,
+        required: effectiveHoldAmount,
         available: preWallet.availableBalance,
-        message: `Please top up at least GH₵ ${MIN_START_BALANCE.toFixed(2)} via Mobile Money or Card to start charging.`,
+        shortfall,
+        message: `Top up GH₵ ${shortfall.toFixed(2)} to charge ${targetKwh?.toFixed(2)} kWh.`,
       });
       return;
     }
 
-    effectiveHoldAmount = Number(Math.min(maxHold, preWallet.availableBalance).toFixed(2));
-    const holdRes = holdUserEscrow(driverPhone, effectiveHoldAmount, station.name);
+    const holdRes = holdUserEscrow(
+      driverPhone,
+      effectiveHoldAmount,
+      `${station.name} (${targetKwh?.toFixed(2)} kWh target)`
+    );
     if (!holdRes.success) {
       res.status(402).json({
-        error: holdRes.error || 'Insufficient wallet balance for pre-authorization hold',
-        required: MIN_START_BALANCE,
+        error: holdRes.error || 'Insufficient wallet balance for this charging amount.',
+        required: effectiveHoldAmount,
         available: holdRes.availableBalance,
-        message: 'Please top up your wallet via Mobile Money or Card before unlocking.',
+        shortfall: Number(Math.max(0, effectiveHoldAmount - holdRes.availableBalance).toFixed(2)),
+        message: 'Please top up your wallet before starting.',
       });
       return;
     }
+  } else if (Number.isFinite(Number(rawTargetKwh)) && Number(rawTargetKwh) > 0) {
+    targetKwh = Number(Math.min(250, Math.max(0.5, Number(rawTargetKwh))).toFixed(2));
+    targetCostGhs = Number((targetKwh * effectiveTariff).toFixed(2));
   }
 
   const transactionId = ocpp16Engine.allocateTransactionId();
-  const resolvedIdTag = idTag || (isFleet ? `FLEET-VIN-${vin || 'GENERIC'}` : 'VID-GH-8842-A');
-  const hasRealSocket = ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === station.stationId);
+  const resolvedIdTag = isFleet
+    ? sanitizeOcppIdTag('', `FLEET${vin || '01'}`)
+    : sanitizeOcppIdTag(driverPhone, idTag);
+  const hasRealSocket = ocpp16Engine
+    .getConnectedChargePoints()
+    .some((cp) => cp.chargeBoxId === station.stationId);
   const currentWallet = getUserWallet(driverPhone);
   const meterStartWh = hasRealSocket ? 0 : 142500;
 
-  // Create active session BEFORE dispatching RemoteStartTransaction so an immediate
-  // hardware StartTransaction callback binds its real transactionId to this driver's wallet.
-  ACTIVE_SESSION = {
+  const newSession: ActiveTelemetrySession = {
     sessionId: `ses-${Date.now()}`,
     transactionId,
     stationId: station.stationId,
@@ -1815,34 +1960,44 @@ app.post(['/api/ocpp/remote-start', '/api/charge/start'], async (req, res) => {
     userId: driverPhone,
     driverPhone,
     isFleetSession: !!isFleet,
+    isRealHardware: hasRealSocket,
     fleetVin: vin || (isFleet ? FLEET_ACCOUNT.vehicles[0].vin : undefined),
     startTime: Date.now(),
     elapsedSeconds: 0,
-    remainingMinutes: 24,
-    currentSocPercent: isFleet ? 32 : 28,
-    targetSocPercent: 85,
+    remainingMinutes:
+      targetKwh && connector.maxPowerKw > 0
+        ? Math.max(1, Math.round((targetKwh / Math.min(connector.maxPowerKw, 60)) * 60))
+        : 20,
+    currentSocPercent: hasRealSocket ? 0 : isFleet ? 32 : 28,
+    targetSocPercent: userProfile?.targetChargeLimit || 85,
     currentPowerKw: hasRealSocket ? 0 : Math.min(connector.maxPowerKw, 120),
     voltageV: hasRealSocket ? 0 : 400.2,
     currentA: hasRealSocket ? 0 : +((Math.min(connector.maxPowerKw, 120) * 1000) / 400.2).toFixed(1),
-    kwhDelivered: hasRealSocket ? 0 : 0.05,
+    kwhDelivered: 0,
     meterStartWh,
-    meterStopWh: meterStartWh + (hasRealSocket ? 0 : 50),
+    meterStopWh: meterStartWh,
     temperatureC: 34.5,
-    accruedCost: hasRealSocket ? 0 : +(0.05 * connector.tariffPerKwh).toFixed(2),
-    tariffPerKwh: connector.tariffPerKwh,
+    accruedCost: 0,
+    tariffPerKwh: effectiveTariff,
     cardBalanceGhs: currentWallet.availableBalance,
     currency: 'GHS',
     preauthHoldAmount: isFleet ? 0 : effectiveHoldAmount,
+    targetKwh,
+    targetCostGhs,
+    autoStopTriggered: false,
     status: 'Charging',
     meterValuesLog: [
       {
         timestamp: new Date().toISOString(),
-        soc: isFleet ? 32 : 28,
+        soc: hasRealSocket ? 0 : isFleet ? 32 : 28,
         powerKw: hasRealSocket ? 0 : Math.min(connector.maxPowerKw, 120),
-        kwhTotal: hasRealSocket ? 0 : 0.05,
+        kwhTotal: 0,
       },
     ],
   };
+
+  // Register BEFORE dispatching RemoteStartTransaction so an immediate StartTransaction binds to this driver's session
+  putActiveSession(newSession);
 
   let deliveredViaWebSocket = false;
   if (hasRealSocket) {
@@ -1856,8 +2011,9 @@ app.post(['/api/ocpp/remote-start', '/api/charge/start'], async (req, res) => {
         }
       );
       deliveredViaWebSocket = wsCmd.deliveredViaWebSocket;
-      if (wsCmd.deliveredViaWebSocket && wsCmd.responsePayload?.status === 'Rejected') {
-        ACTIVE_SESSION = null;
+      const accepted = wsCmd.deliveredViaWebSocket && wsCmd.responsePayload?.status === 'Accepted';
+      if (!accepted) {
+        deleteActiveSession(newSession);
         if (!isFleet && effectiveHoldAmount > 0) {
           settleAndReleaseEscrow(driverPhone, 0, effectiveHoldAmount, {
             sessionId: `rejected-${Date.now()}`,
@@ -1866,12 +2022,29 @@ app.post(['/api/ocpp/remote-start', '/api/charge/start'], async (req, res) => {
           });
         }
         res.status(409).json({
-          error: `The charger rejected RemoteStart on ${connector.label || `Outlet ${connector.connectorId}`}. Ensure the EV cable is firmly plugged in and try again.`,
+          error:
+            wsCmd.responsePayload?.status === 'Rejected'
+              ? `The charger did not start on ${connector.label || `Outlet ${connector.connectorId}`}. Make sure the charging cable is firmly plugged into your car and try again.`
+              : `The charger at ${station.name} did not respond in time. Please check the cable connection and try again.`,
+          wallet: getUserWallet(driverPhone),
         });
         return;
       }
     } catch (err: any) {
-      console.warn('[OCPP RemoteStart] WebSocket dispatch warning:', err?.message || err);
+      console.warn('[OCPP RemoteStart] WebSocket dispatch error:', err?.message || err);
+      deleteActiveSession(newSession);
+      if (!isFleet && effectiveHoldAmount > 0) {
+        settleAndReleaseEscrow(driverPhone, 0, effectiveHoldAmount, {
+          sessionId: `err-${Date.now()}`,
+          kwhDelivered: 0,
+          stationName: station.name,
+        });
+      }
+      res.status(502).json({
+        error: 'Could not communicate with the charger right now. Your wallet hold has been returned.',
+        wallet: getUserWallet(driverPhone),
+      });
+      return;
     }
   } else {
     OCPP_LOGS.unshift({
@@ -1895,39 +2068,48 @@ app.post(['/api/ocpp/remote-start', '/api/charge/start'], async (req, res) => {
   res.json({
     success: true,
     deliveredViaWebSocket,
-    message: `${ACTIVE_SESSION?.connectorLabel || 'Connector'} (${connector.type}) started via OCPP 1.6J RemoteStartTransaction.`,
-    session: ACTIVE_SESSION,
+    message: `Charging started on ${newSession.connectorLabel || 'Outlet'} (target ${targetKwh ? `${targetKwh} kWh · GH₵ ${targetCostGhs.toFixed(2)}` : `GH₵ ${effectiveHoldAmount.toFixed(2)}`}).`,
+    session: newSession,
     wallet: getUserWallet(driverPhone),
   });
 });
 
-// OCPP Remote Stop Transaction with Real Hardware Stop + Escrow Settlement
+// OCPP Remote Stop Transaction with Real Hardware Stop + Immediate Unused Balance Refund
 app.post(['/api/ocpp/remote-stop', '/api/charge/stop'], async (req, res) => {
   const stopReason: OcppStopReason = (req.body?.reason as OcppStopReason) || 'Remote';
+  const reqSessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
   const reqStationId = typeof req.body?.stationId === 'string' ? req.body.stationId.trim() : '';
   const reqConnectorId = req.body?.connectorId !== undefined ? Number(req.body.connectorId) : undefined;
+  const reqPhone = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber.trim() : '';
 
-  // Allow stopping a physical charger gun even if ACTIVE_SESSION wasn't created via app
-  if (!ACTIVE_SESSION) {
+  const activeMatch = findActiveSession({
+    sessionId: reqSessionId || undefined,
+    stationId: reqStationId || undefined,
+    connectorId: reqConnectorId,
+    phoneNumber: reqPhone || undefined,
+  });
+
+  // Allow stopping a physical charger gun even if ACTIVE_SESSIONS didn't create it (e.g. local start or server restart)
+  if (!activeMatch) {
     if (reqStationId) {
       const targetStation = STATIONS.find(
-        (s) => s.stationId === reqStationId || s.id === reqStationId || s.pileNumber === reqStationId
+        (st) => st.stationId === reqStationId || st.id === reqStationId || st.pileNumber === reqStationId
       );
       if (targetStation) {
-        const hasSocket = ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === targetStation.stationId);
+        const hasSocket = ocpp16Engine
+          .getConnectedChargePoints()
+          .some((cp) => cp.chargeBoxId === targetStation.stationId);
+        let deliveredViaWebSocket = false;
         if (hasSocket) {
+          const txId = ocpp16Engine.getLastTransactionId(targetStation.stationId, reqConnectorId) || 1;
           try {
-            await ocpp16Engine.dispatchCentralSystemCommand(targetStation.stationId, 'RemoteStopTransaction', {
-              transactionId: 1,
-            });
+            const cmd = await ocpp16Engine.dispatchCentralSystemCommand(
+              targetStation.stationId,
+              'RemoteStopTransaction',
+              { transactionId: txId }
+            );
+            deliveredViaWebSocket = cmd.deliveredViaWebSocket;
           } catch {}
-          if (reqConnectorId) {
-            try {
-              await ocpp16Engine.dispatchCentralSystemCommand(targetStation.stationId, 'UnlockConnector', {
-                connectorId: reqConnectorId,
-              });
-            } catch {}
-          }
         }
         const conn = targetStation.connectors.find((c) => c.connectorId === reqConnectorId);
         if (conn) {
@@ -1936,8 +2118,9 @@ app.post(['/api/ocpp/remote-stop', '/api/charge/stop'], async (req, res) => {
         }
         res.json({
           success: true,
-          message: 'RemoteStopTransaction dispatched to charger.',
-          wallet: getUserWallet(req.body?.phoneNumber),
+          deliveredViaWebSocket,
+          message: 'Stop command sent to the charger.',
+          wallet: getUserWallet(reqPhone),
         });
         return;
       }
@@ -1946,51 +2129,45 @@ app.post(['/api/ocpp/remote-stop', '/api/charge/stop'], async (req, res) => {
     return;
   }
 
-  const session = { ...ACTIVE_SESSION };
-  session.stopReason = stopReason;
-  const station = STATIONS.find((s) => s.stationId === session.stationId);
-  const connector = station?.connectors.find((c) => c.connectorId === session.connectorId);
+  let deliveredViaWebSocket = false;
+  const station = STATIONS.find((st) => st.stationId === activeMatch.stationId);
+  const hasRealSocket = Boolean(
+    station &&
+      ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === station.stationId)
+  );
 
-  // Send REAL OCPP 1.6J RemoteStopTransaction over live WebSocket if physical charger is connected
-  if (station && ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === station.stationId)) {
+  // Send REAL OCPP 1.6J RemoteStopTransaction over live WebSocket to the physical charger
+  if (hasRealSocket && station) {
+    const txId =
+      activeMatch.transactionId ||
+      ocpp16Engine.getLastTransactionId(station.stationId, activeMatch.connectorId) ||
+      1;
     try {
-      await ocpp16Engine.dispatchCentralSystemCommand(station.stationId, 'RemoteStopTransaction', {
-        transactionId: session.transactionId || 1,
-      });
+      const cmd = await ocpp16Engine.dispatchCentralSystemCommand(
+        station.stationId,
+        'RemoteStopTransaction',
+        { transactionId: txId }
+      );
+      deliveredViaWebSocket = cmd.deliveredViaWebSocket;
     } catch (err: any) {
       console.warn('[OCPP RemoteStop] WebSocket dispatch warning:', err?.message || err);
     }
   }
 
-  if (connector) {
-    connector.status = 'Available';
-    connector.errorCode = 'NoError';
-    connector.currentPowerKw = 0;
-  }
-
-  const driverPhone = req.body.phoneNumber || session.driverPhone || '';
-
-  // Financial reconciliation (idempotent & strictly guarded)
-  if (!session.isFleetSession && driverPhone && session.preauthHoldAmount > 0) {
-    const actualCost = Math.round(session.accruedCost * 100) / 100;
-    const holdAmount = session.preauthHoldAmount;
-
-    settleAndReleaseEscrow(driverPhone, actualCost, holdAmount, {
-      sessionId: session.sessionId,
-      kwhDelivered: session.kwhDelivered,
-      stationName: station?.name || session.stationName,
-    });
-  } else if (session.isFleetSession) {
-    FLEET_ACCOUNT.currentUtilization += session.accruedCost;
-  }
-
-  ACTIVE_SESSION = null;
+  const settled = finalizeAndSettleSession(activeMatch, stopReason);
+  const driverPhone = reqPhone || settled.session.driverPhone || '';
   const currentWallet = getUserWallet(driverPhone);
 
   res.json({
     success: true,
-    message: 'Session terminated via OCPP 1.6J StopTransaction. Connector unlatched and escrow settled.',
-    completedSession: session,
+    deliveredViaWebSocket,
+    actualCost: settled.actualCost,
+    refundedAmount: settled.refundedAmount,
+    message:
+      settled.refundedAmount > 0
+        ? `Charging stopped. Charged GH₵ ${settled.actualCost.toFixed(2)} (${settled.session.kwhDelivered.toFixed(2)} kWh) and returned GH₵ ${settled.refundedAmount.toFixed(2)} to your wallet.`
+        : `Charging stopped. Total charged: GH₵ ${settled.actualCost.toFixed(2)} (${settled.session.kwhDelivered.toFixed(2)} kWh).`,
+    completedSession: settled.session,
     wallet: currentWallet,
   });
 });
@@ -2088,7 +2265,7 @@ app.post('/api/simulator/start', (req, res) => {
   const transactionId = ocpp16Engine.allocateTransactionId();
   const meterStartWh = 142500;
 
-  ACTIVE_SESSION = {
+  const simSession: ActiveTelemetrySession = {
     sessionId: `sim-ses-${Date.now()}`,
     transactionId,
     stationId: station.stationId,
@@ -2128,6 +2305,7 @@ app.post('/api/simulator/start', (req, res) => {
       },
     ],
   };
+  putActiveSession(simSession);
 
   OCPP_LOGS.unshift({
     id: `sim-start-${Date.now()}`,
@@ -2198,7 +2376,7 @@ app.post('/api/simulator/stop', (_req, res) => {
     connector.currentPowerKw = 0;
   }
 
-  ACTIVE_SESSION = null;
+  deleteActiveSession(finished);
 
   OCPP_LOGS.unshift({
     id: `sim-stop-${Date.now()}`,

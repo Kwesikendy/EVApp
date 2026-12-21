@@ -367,8 +367,10 @@ export interface RealHardwareTelemetry {
 
 export interface Ocpp16EngineContext {
   getStations: () => ChargingStation[];
-  getActiveSession: () => ActiveTelemetrySession | null;
+  getActiveSession: (chargeBoxId?: string, connectorId?: number, transactionId?: number) => ActiveTelemetrySession | null;
+  getAllActiveSessions?: () => ActiveTelemetrySession[];
   setActiveSession: (session: ActiveTelemetrySession | null) => void;
+  onMeterValuesUpdate?: (session: ActiveTelemetrySession) => void;
   getLogs: () => OcppMessage[];
   pushLog: (
     chargeBoxId: string,
@@ -385,6 +387,9 @@ export interface Ocpp16EngineContext {
     transactionId: number;
   }) => ActiveTelemetrySession;
   onRemoteStopSession?: (params: {
+    chargeBoxId?: string;
+    connectorId?: number;
+    transactionId?: number;
     reason: OcppStopReason;
     meterStopWh?: number;
   }) => { session: ActiveTelemetrySession | null; totalCostGhs: number };
@@ -444,6 +449,19 @@ export class Ocpp16Engine {
     | 'Installed' = 'Idle';
   private sockets = new Map<string, ConnectedChargePointSocket>();
   private realHardwareMap = new Map<string, RealHardwareTelemetry>();
+  private lastTransactionByConnector = new Map<string, number>();
+
+  public getLastTransactionId(rawChargeBoxId: string, connectorId?: number): number | undefined {
+    const id = this.normalizeChargeBoxId(rawChargeBoxId);
+    if (connectorId !== undefined) {
+      const exact = this.lastTransactionByConnector.get(`${id}:${connectorId}`);
+      if (exact) return exact;
+    }
+    for (const [k, v] of this.lastTransactionByConnector.entries()) {
+      if (k.startsWith(`${id}:`)) return v;
+    }
+    return this.rh(id).lastStartTransaction?.transactionId;
+  }
 
   /** Per-charger real hardware telemetry (one record per chargeBoxId). */
   private rh(rawChargeBoxId: string): RealHardwareTelemetry {
@@ -778,6 +796,16 @@ export class Ocpp16Engine {
           currentTime: nowIso,
           interval: intervalSec,
         };
+        if (isRealHardware) {
+          setTimeout(() => {
+            if (this.sockets.has(chargeBoxId)) {
+              this.dispatchCentralSystemCommand(chargeBoxId, 'ChangeConfiguration', {
+                key: 'MeterValueSampleInterval',
+                value: '10',
+              }).catch(() => {});
+            }
+          }, 1500);
+        }
         break;
       }
 
@@ -886,6 +914,9 @@ export class Ocpp16Engine {
               transactionId,
             });
             session.meterStartWh = meterStartWh;
+            session.meterStopWh = meterStartWh;
+            session.isRealHardware = isRealHardware;
+            this.lastTransactionByConnector.set(`${chargeBoxId}:${conn ? conn.connectorId : connectorId}`, transactionId);
           }
         }
 
@@ -911,9 +942,17 @@ export class Ocpp16Engine {
       }
 
       case 'MeterValues': {
-        const active = this.ctx.getActiveSession();
-        if (active && Array.isArray(payload.meterValue)) {
-          const rate = active.tariffPerKwh || 5.00;
+        const mvConnectorId = Number(payload.connectorId ?? 0) || undefined;
+        const mvTransactionId = payload.transactionId ? Number(payload.transactionId) : undefined;
+        const active = this.ctx.getActiveSession(chargeBoxId, mvConnectorId, mvTransactionId);
+        let sampledVoltageV: number | undefined;
+        let sampledCurrentA: number | undefined;
+        let sampledPowerKw: number | undefined;
+        let sampledSoc: number | undefined;
+        let sampledEnergyKwh: number | undefined;
+        let sampledTempC: number | undefined;
+
+        if (Array.isArray(payload.meterValue)) {
           for (const mv of payload.meterValue) {
             const samples = Array.isArray(mv.sampledValue) ? mv.sampledValue : [];
             for (const sv of samples) {
@@ -921,37 +960,82 @@ export class Ocpp16Engine {
               if (isNaN(val)) continue;
               const measurand = String(sv.measurand || 'Energy.Active.Import.Register');
               const unit = String(sv.unit || '');
-              if (measurand === 'Energy.Active.Import.Register') {
-                const kwh = unit === 'Wh' ? val / 1000 : val;
-                active.kwhDelivered = Number(kwh.toFixed(3));
-                active.meterStopWh = Math.round((active.meterStartWh || 0) + active.kwhDelivered * 1000);
-                active.accruedCost = Number((active.kwhDelivered * rate).toFixed(2));
-              } else if (measurand === 'Power.Active.Import') {
-                const kw = unit === 'W' ? val / 1000 : val;
-                active.currentPowerKw = Number(kw.toFixed(1));
-              } else if (measurand === 'Voltage') {
-                active.voltageV = Number(val.toFixed(1));
-              } else if (measurand === 'Current.Import') {
-                active.currentA = Number(val.toFixed(1));
+              const location = String(sv.location || '');
+              const phase = String(sv.phase || '');
+              const isOutletSample = !location || location === 'Outlet';
+
+              if (measurand === 'Energy.Active.Import.Register' && isOutletSample) {
+                const valWh = unit.toLowerCase() === 'kwh' ? val * 1000 : val;
+                if (active) {
+                  // Anchor lifetime register if meterStartWh wasn't initialized from StartTransaction yet
+                  if ((active.meterStartWh === undefined || active.meterStartWh === 0) && valWh > 5000 && active.elapsedSeconds < 25) {
+                    active.meterStartWh = Math.round(valWh);
+                  }
+                  const startWh = active.meterStartWh || 0;
+                  const deltaWh = Math.max(0, valWh - startWh);
+                  const sessionKwh = Number((deltaWh / 1000).toFixed(3));
+                  active.kwhDelivered = sessionKwh;
+                  active.meterStopWh = Math.round(valWh);
+                  const rate = active.tariffPerKwh || 5.00;
+                  active.accruedCost = Number((active.kwhDelivered * rate).toFixed(2));
+                  sampledEnergyKwh = sessionKwh;
+                } else {
+                  const startWh = rhw.lastStartTransaction?.meterStartWh ?? 0;
+                  sampledEnergyKwh = Number((Math.max(0, valWh - startWh) / 1000).toFixed(3));
+                }
+              } else if (measurand === 'Power.Active.Import' && isOutletSample && !phase) {
+                const kw = unit.toLowerCase() === 'kw' ? val : val / 1000;
+                sampledPowerKw = Number(Math.max(0, kw).toFixed(1));
+                if (active) active.currentPowerKw = sampledPowerKw;
+              } else if (measurand === 'Voltage' && isOutletSample && !phase) {
+                sampledVoltageV = Number(val.toFixed(1));
+                if (active) active.voltageV = sampledVoltageV;
+              } else if (measurand === 'Current.Import' && isOutletSample && !phase) {
+                sampledCurrentA = Number(val.toFixed(1));
+                if (active) active.currentA = sampledCurrentA;
               } else if (measurand === 'SoC') {
-                active.currentSocPercent = Math.min(100, Math.max(0, Number(val.toFixed(1))));
+                sampledSoc = Math.min(100, Math.max(0, Number(val.toFixed(1))));
+                if (active) active.currentSocPercent = sampledSoc;
               } else if (measurand === 'Temperature') {
-                active.temperatureC = Number(val.toFixed(1));
+                sampledTempC = Number(val.toFixed(1));
+                if (active) active.temperatureC = sampledTempC;
               }
             }
           }
         }
+
+        if (active) {
+          if (station && mvConnectorId) {
+            const conn = station.connectors.find((c) => c.connectorId === mvConnectorId);
+            if (conn && sampledPowerKw !== undefined) {
+              conn.currentPowerKw = sampledPowerKw;
+            }
+          }
+          if (active.targetKwh && active.currentPowerKw > 0) {
+            const remainingKwh = Math.max(0, active.targetKwh - active.kwhDelivered);
+            active.remainingMinutes = Math.max(1, Math.round((remainingKwh / active.currentPowerKw) * 60));
+          }
+          active.meterValuesLog.push({
+            timestamp: nowIso,
+            soc: Math.round((active.currentSocPercent || 0) * 10) / 10,
+            powerKw: Math.round((active.currentPowerKw || 0) * 10) / 10,
+            kwhTotal: Math.round((active.kwhDelivered || 0) * 1000) / 1000,
+          });
+          if (active.meterValuesLog.length > 40) active.meterValuesLog.shift();
+          this.ctx.onMeterValuesUpdate?.(active);
+        }
+
         if (isRealHardware) {
           rhw.lastMeterValues = {
             receivedAt: nowIso,
-            connectorId: Number(payload.connectorId ?? 1),
-            transactionId: payload.transactionId ? Number(payload.transactionId) : undefined,
-            voltageV: active?.voltageV,
-            currentA: active?.currentA,
-            powerKw: active?.currentPowerKw,
-            socPercent: active?.currentSocPercent,
-            energyKwh: active?.kwhDelivered,
-            temperatureC: active?.temperatureC,
+            connectorId: mvConnectorId ?? 1,
+            transactionId: mvTransactionId,
+            voltageV: sampledVoltageV ?? active?.voltageV,
+            currentA: sampledCurrentA ?? active?.currentA,
+            powerKw: sampledPowerKw ?? active?.currentPowerKw,
+            socPercent: sampledSoc ?? active?.currentSocPercent,
+            energyKwh: sampledEnergyKwh ?? active?.kwhDelivered,
+            temperatureC: sampledTempC ?? active?.temperatureC,
           };
         }
 
@@ -962,20 +1046,22 @@ export class Ocpp16Engine {
       case 'StopTransaction': {
         const reason = (payload.reason || 'Local') as OcppStopReason;
         const meterStopWh = payload.meterStop !== undefined ? Number(payload.meterStop) : undefined;
+        const txId = payload.transactionId !== undefined ? Number(payload.transactionId) : undefined;
         if (this.ctx.onRemoteStopSession) {
-          this.ctx.onRemoteStopSession({ reason, meterStopWh });
+          this.ctx.onRemoteStopSession({ chargeBoxId, transactionId: txId, reason, meterStopWh });
         }
         if (isRealHardware) {
           const meterStop = meterStopWh ?? 0;
           const startWh = rhw.lastStartTransaction?.meterStartWh ?? 0;
           const energyKwh = Math.max(0, (meterStop - startWh) / 1000);
+          const rate = station?.connectors?.[0]?.tariffPerKwh ?? 5.0;
           rhw.lastStopTransaction = {
             receivedAt: nowIso,
-            transactionId: Number(payload.transactionId || 1),
+            transactionId: txId || 1,
             meterStopWh: meterStop,
             reason: String(reason || 'Local'),
             totalEnergyKwh: Number(energyKwh.toFixed(3)),
-            totalCostGhs: Number((energyKwh * 4.5).toFixed(2)),
+            totalCostGhs: Number((energyKwh * rate).toFixed(2)),
           };
         }
 
@@ -1049,12 +1135,23 @@ export class Ocpp16Engine {
     if (connected && !connected.socket.destroyed) {
       try {
         const frameStr = JSON.stringify([2, uniqueId, action, payload]);
+        const rhwOut = this.rh(chargeBoxId);
+        rhwOut.realHardwareLogs.unshift({
+          id: `rh-out-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: new Date().toISOString(),
+          action,
+          direction: 'OUTGOING',
+          payload,
+          remoteAddress: connected.remoteAddress,
+          uniqueId,
+        });
+        if (rhwOut.realHardwareLogs.length > 50) rhwOut.realHardwareLogs.pop();
         sendWebSocketTextFrame(connected.socket, frameStr);
         const wsResponse = await new Promise<Record<string, any>>((resolve, reject) => {
           const timer = setTimeout(() => {
             this.pendingCalls.delete(uniqueId);
             reject(new Error('Charge Point WebSocket response timeout'));
-          }, 4500);
+          }, 10000);
           this.pendingCalls.set(uniqueId, {
             action,
             chargeBoxId,
@@ -1099,7 +1196,7 @@ export class Ocpp16Engine {
 
       case 'RemoteStopTransaction': {
         if (this.ctx.onRemoteStopSession) {
-          this.ctx.onRemoteStopSession({ reason: 'Remote' });
+          this.ctx.onRemoteStopSession({ chargeBoxId, transactionId: payload.transactionId ? Number(payload.transactionId) : undefined, reason: 'Remote' });
         }
         responsePayload = { status: 'Accepted' };
         break;
@@ -1146,7 +1243,7 @@ export class Ocpp16Engine {
         const connectorId = Number(payload.connectorId || 1);
         const active = this.ctx.getActiveSession();
         if (active && active.stationId === chargeBoxId && active.connectorId === connectorId && this.ctx.onRemoteStopSession) {
-          this.ctx.onRemoteStopSession({ reason: 'UnlockCommand' });
+          this.ctx.onRemoteStopSession({ chargeBoxId, connectorId, transactionId: active.transactionId, reason: 'UnlockCommand' });
         }
         if (station) {
           const conn = station.connectors.find((c) => c.connectorId === connectorId || c.id === connectorId);
@@ -1162,8 +1259,8 @@ export class Ocpp16Engine {
 
       case 'Reset': {
         const resetType = payload.type === 'Hard' ? 'Hard' : 'Soft';
-        if (this.ctx.getActiveSession() && this.ctx.onRemoteStopSession) {
-          this.ctx.onRemoteStopSession({ reason: resetType === 'Hard' ? 'HardReset' : 'SoftReset' });
+        if (this.ctx.getActiveSession(chargeBoxId) && this.ctx.onRemoteStopSession) {
+          this.ctx.onRemoteStopSession({ chargeBoxId, reason: resetType === 'Hard' ? 'HardReset' : 'SoftReset' });
         }
         if (station && this.sockets.has(chargeBoxId)) {
           station.isOnline = true;

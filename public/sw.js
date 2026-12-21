@@ -1,5 +1,5 @@
-// Wilpower cache v16 — auto-compressed profile photo uploads + above-modal toast visibility.
-const CACHE_NAME = 'wilpower-pwa-v16';
+// Wilpower cache v17 — Driver kWh/price charge selector, live OCPP 1.6J target auto-stop & floating Stop bar.
+const CACHE_NAME = 'wilpower-pwa-v17';
 
 const STATIC_ASSETS = [
   '/',

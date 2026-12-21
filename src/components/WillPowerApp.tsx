@@ -58,6 +58,7 @@ import { NavigationView } from './NavigationView';
 import { MapHomeView } from './MapHomeView';
 import { SupportView } from './SupportView';
 import { QrScannerModal } from './QrScannerModal';
+import { ChargeSetupModal, type ChargeSetupTarget } from './ChargeSetupModal';
 import { LegalAgreementModal, hasAcceptedLatestLegal } from './LegalAgreementModal';
 import { parseChargerQrPayload, type ParsedChargerQr } from '../utils/qrCharger';
 
@@ -162,6 +163,9 @@ interface ActiveSession {
   elapsedSeconds: number;
   remainingMinutes?: number;
   preauthHoldAmount: number;
+  targetKwh?: number;
+  targetCostGhs?: number;
+  isRealHardware?: boolean;
   status: string;
 }
 
@@ -187,6 +191,7 @@ interface DriverSession {
   ghanaCardId?: string;
   targetChargeLimit?: number;
   smsReceiptsEnabled?: boolean;
+  customTariffPerKwh?: number;
   defaultPaymentMethod?: 'MTN_MOMO' | 'TELECEL_CASH' | 'MASTERCARD';
   registeredVehicles?: RegisteredVehicle[];
 }
@@ -346,6 +351,9 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
   const [unreadSupportCount, setUnreadSupportCount] = useState(0);
   const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [pendingQrScan, setPendingQrScan] = useState<ParsedChargerQr | null>(null);
+  const [chargeSetupTarget, setChargeSetupTarget] = useState<ChargeSetupTarget | null>(null);
+  const [chargeBusy, setChargeBusy] = useState(false);
+  const [stopBusy, setStopBusy] = useState(false);
   const [legalPromptOpen, setLegalPromptOpen] = useState(() => !hasAcceptedLatestLegal());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -503,7 +511,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       const [stationRes, walletRes, sessionRes, ocppRes, ocppStatusRes] = await Promise.all([
         fetch('/api/stations'),
         fetch(`/api/wallet?phoneNumber=${encodeURIComponent(phoneNumber)}`),
-        fetch('/api/session/active'),
+        fetch(`/api/session/active?phoneNumber=${encodeURIComponent(phoneNumber)}`),
         fetch('/api/ocpp/logs'),
         fetch('/api/ocpp/status'),
       ]);
@@ -651,6 +659,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
         avatarUrl: profile.avatarUrl || driver?.avatarUrl,
         ghanaCardId: profile.ghanaCardId || driver?.ghanaCardId,
         targetChargeLimit: profile.targetChargeLimit || driver?.targetChargeLimit || 85,
+        customTariffPerKwh: profile.customTariffPerKwh ?? driver?.customTariffPerKwh,
         smsReceiptsEnabled: profile.smsReceiptsEnabled !== false,
         defaultPaymentMethod: profile.defaultPaymentMethod || driver?.defaultPaymentMethod || 'MTN_MOMO',
         registeredVehicles:
@@ -904,7 +913,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
     setView('home');
   }
 
-  async function startCharging(station: Station, connectorIdOverride?: number) {
+  function openChargeSetup(station: Station, connectorIdOverride?: number) {
     const startable = new Set(['Available', 'Preparing', 'Reserved']);
     const targetConnId = connectorIdOverride || selectedConnectorId || 1;
     const connector =
@@ -917,6 +926,30 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       return;
     }
 
+    setSelectedStationId(station.id);
+    setSelectedConnectorId(connector.connectorId);
+    setChargeSetupTarget({ station, connectorId: connector.connectorId });
+  }
+
+  async function startCharging(
+    station: Station,
+    connectorIdOverride?: number,
+    targetKwh?: number,
+    targetCostGhs?: number
+  ) {
+    const startable = new Set(['Available', 'Preparing', 'Reserved']);
+    const targetConnId = connectorIdOverride || selectedConnectorId || 1;
+    const connector =
+      station.connectors.find((item) => item.connectorId === targetConnId) ||
+      station.connectors.find((item) => startable.has(item.status)) ||
+      station.connectors[0];
+
+    if (!station.isOnline || !connector || !startable.has(connector.status)) {
+      notify(`${station.name} (${connector?.label || `Outlet ${targetConnId}`}) is currently ${connector?.status || 'Offline'}.`);
+      return;
+    }
+
+    setChargeBusy(true);
     try {
       const res = await fetch('/api/ocpp/remote-start', {
         method: 'POST',
@@ -925,25 +958,32 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
           stationId: station.stationId,
           connectorId: connector.connectorId,
           phoneNumber: driver?.phoneNumber || wallet.phoneNumber,
-          preauthHoldAmount: 25,
+          targetKwh: targetKwh && targetKwh > 0 ? targetKwh : undefined,
+          preauthHoldAmount: targetCostGhs && targetCostGhs > 0 ? targetCostGhs : undefined,
           isFleet: driver?.accountType === 'fleet',
-          idTag: driver?.vehiclePlate || 'VID-GH-8842-A',
+          idTag: driver?.vehiclePlate || undefined,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
         notify(data.message || data.error || 'Unable to start charging session.');
+        if (data.wallet) setWallet(data.wallet);
         if (res.status === 402) {
+          const needed = Number(data.shortfall || data.required || 25);
+          setTopupAmount(String(Math.max(5, Math.ceil(needed))));
           try {
             sessionStorage.setItem(
               'wilpower_pending_charge',
               JSON.stringify({
                 stationId: station.stationId,
                 connectorId: connector.connectorId,
+                targetKwh: targetKwh && targetKwh > 0 ? targetKwh : undefined,
+                targetCostGhs: targetCostGhs && targetCostGhs > 0 ? targetCostGhs : undefined,
                 createdAt: Date.now(),
               })
             );
           } catch {}
+          setChargeSetupTarget(null);
           setTopupOpen(true);
         }
         return;
@@ -951,19 +991,25 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       try {
         sessionStorage.removeItem('wilpower_pending_charge');
       } catch {}
+      setChargeSetupTarget(null);
       setActiveSession(data.session);
       if (data.wallet) setWallet(data.wallet);
       setView('charging');
       refreshPlatform();
-      notify(`Charging started on ${connector.label || `Outlet ${connector.connectorId}`}.`);
+      notify(
+        data.message ||
+          `Charging started on ${connector.label || `Outlet ${connector.connectorId}`}.`
+      );
     } catch {
       notify('Could not reach the charging station right now.');
+    } finally {
+      setChargeBusy(false);
     }
   }
 
-  // Auto-start pending charging session immediately after driver completes Paystack top-up
+  // Auto-start pending charging session immediately after driver completes top-up
   useEffect(() => {
-    if (activeSession || wallet.availableBalance < 5 || !stations.length) return;
+    if (activeSession || wallet.availableBalance < 2.5 || !stations.length) return;
     let raw: string | null = null;
     try {
       raw = sessionStorage.getItem('wilpower_pending_charge');
@@ -972,18 +1018,26 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
     }
     if (!raw) return;
     try {
-      const pending = JSON.parse(raw) as { stationId: string; connectorId: number; createdAt: number };
+      const pending = JSON.parse(raw) as {
+        stationId: string;
+        connectorId: number;
+        targetKwh?: number;
+        targetCostGhs?: number;
+        createdAt: number;
+      };
       if (!pending?.stationId || Date.now() - (pending.createdAt || 0) > 15 * 60 * 1000) {
         sessionStorage.removeItem('wilpower_pending_charge');
         return;
       }
+      const needed = pending.targetCostGhs || 5;
+      if (wallet.availableBalance < needed) return;
       const targetStation = stations.find(
         (s) => s.stationId === pending.stationId || s.id === pending.stationId
       );
       if (targetStation && targetStation.isOnline) {
         sessionStorage.removeItem('wilpower_pending_charge');
         setView('charging');
-        void startCharging(targetStation, pending.connectorId);
+        void startCharging(targetStation, pending.connectorId, pending.targetKwh, pending.targetCostGhs);
       }
     } catch {
       try {
@@ -993,11 +1047,13 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
   }, [wallet.availableBalance, stations, activeSession]);
 
   async function stopCharging(stationIdOverride?: string, connectorIdOverride?: number) {
+    setStopBusy(true);
     try {
       const res = await fetch('/api/ocpp/remote-stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          sessionId: !stationIdOverride ? activeSession?.sessionId : undefined,
           phoneNumber: driver?.phoneNumber || wallet.phoneNumber,
           stationId: stationIdOverride || activeSession?.stationId,
           connectorId: connectorIdOverride || activeSession?.connectorId,
@@ -1012,9 +1068,11 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       setActiveSession(null);
       if (data.wallet) setWallet(data.wallet);
       refreshPlatform();
-      notify('Charging stopped. Unused balance returned to your wallet.');
+      notify(data.message || 'Charging stopped. Unused balance returned to your wallet.');
     } catch {
       notify('Unable to stop session right now.');
+    } finally {
+      setStopBusy(false);
     }
   }
 
@@ -1624,7 +1682,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                     <button
                       type="button"
                       className="wp-primary-button"
-                      onClick={() => startCharging(selectedStation, 1)}
+                      onClick={() => openChargeSetup(selectedStation, 1)}
                     >
                       <Power size={16} />
                       <span>Charge on Outlet A</span>
@@ -1633,7 +1691,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                     <button
                       type="button"
                       className="wp-outline-button"
-                      onClick={() => startCharging(selectedStation, 2)}
+                      onClick={() => openChargeSetup(selectedStation, 2)}
                     >
                       <Power size={16} />
                       <span>Charge on Outlet B</span>
@@ -1768,7 +1826,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 setSelectedConnectorId(firstConnId);
               }}
               onSelectConnector={(cid) => setSelectedConnectorId(cid)}
-              onStartCharging={(st, cid) => startCharging(st, cid)}
+              onStartCharging={(st, cid) => openChargeSetup(st, cid)}
               onOpenNavigation={(st) => openStationDirections(st)}
               onOpenTopup={() => setTopupOpen(true)}
               onOpenQrScanner={() => {
@@ -1865,14 +1923,64 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                       <div
                         className="wp-charge-ring"
                         style={{
-                          background: `conic-gradient(var(--wp-lime) ${Math.min(100, activeSession.currentSocPercent)}%, rgba(255,255,255,0.08) 0)`,
+                          background: `conic-gradient(var(--wp-lime) ${Math.min(
+                            100,
+                            activeSession.targetKwh && activeSession.targetKwh > 0
+                              ? (activeSession.kwhDelivered / activeSession.targetKwh) * 100
+                              : activeSession.currentSocPercent
+                          )}%, rgba(255,255,255,0.08) 0)`,
                         }}
                       >
                         <div>
-                          <strong>{Math.round(activeSession.currentSocPercent)}%</strong>
-                          <span>Target {activeSession.targetSocPercent}%</span>
+                          {activeSession.targetKwh && activeSession.targetKwh > 0 ? (
+                            <>
+                              <strong>{activeSession.kwhDelivered.toFixed(2)}</strong>
+                              <span>of {activeSession.targetKwh.toFixed(2)} kWh</span>
+                            </>
+                          ) : (
+                            <>
+                              <strong>{Math.round(activeSession.currentSocPercent)}%</strong>
+                              <span>Target {activeSession.targetSocPercent}%</span>
+                            </>
+                          )}
                         </div>
                       </div>
+
+                      {activeSession.targetKwh && activeSession.targetKwh > 0 && (
+                        <div className="wp-target-progress">
+                          <div className="wp-target-progress-head">
+                            <span>
+                              Target: <strong>{activeSession.targetKwh.toFixed(2)} kWh</strong> (
+                              {formatGhs(activeSession.targetCostGhs ?? activeSession.preauthHoldAmount)})
+                            </span>
+                            <strong>
+                              {Math.min(
+                                100,
+                                Math.round((activeSession.kwhDelivered / activeSession.targetKwh) * 100)
+                              )}
+                              %
+                            </strong>
+                          </div>
+                          <div className="wp-target-progress-track">
+                            <div
+                              className="wp-target-progress-fill"
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  Math.max(2, (activeSession.kwhDelivered / activeSession.targetKwh) * 100)
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {activeSession.currentPowerKw <= 0 && (
+                        <div className="wp-handshake-pill">
+                          <span className="wp-status-dot" />
+                          <span>Connected to charger — waiting for your car to begin drawing power...</span>
+                        </div>
+                      )}
 
                       <div className="wp-charge-stats">
                         <div>
@@ -1889,14 +1997,20 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                         </div>
                       </div>
 
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                        <button type="button" className="wp-danger-button" onClick={() => stopCharging()}>
-                          <Square size={15} />
-                          <span>Stop Charging</span>
+                      <div className="wp-charge-control-actions">
+                        <button
+                          type="button"
+                          className="wp-danger-button wp-stop-charge-main"
+                          disabled={stopBusy}
+                          onClick={() => stopCharging()}
+                        >
+                          <Square size={16} />
+                          <span>{stopBusy ? 'Stopping Charger...' : 'Stop Charging'}</span>
                         </button>
                         <button
                           type="button"
                           className="wp-outline-button"
+                          disabled={stopBusy}
                           onClick={() => unlockOutletConnector(activeSession.stationId, activeSession.connectorId)}
                         >
                           <Unlock size={15} />
@@ -1907,38 +2021,54 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
                     <div className="wp-detail-card">
                       <h2>Session Summary</h2>
+                      {activeSession.targetKwh && activeSession.targetKwh > 0 && (
+                        <div className="wp-detail-row">
+                          <span>Selected energy target</span>
+                          <strong>
+                            {activeSession.targetKwh.toFixed(2)} kWh ({formatGhs(activeSession.targetCostGhs ?? activeSession.preauthHoldAmount)})
+                          </strong>
+                        </div>
+                      )}
                       <div className="wp-detail-row">
                         <span>Energy delivered</span>
                         <strong>{activeSession.kwhDelivered.toFixed(2)} kWh</strong>
                       </div>
+                      {activeSession.currentSocPercent > 0 && (
+                        <div className="wp-detail-row">
+                          <span>Car battery level</span>
+                          <strong>{Math.round(activeSession.currentSocPercent)}%</strong>
+                        </div>
+                      )}
                       <div className="wp-detail-row">
                         <span>Charging time / Est. remaining</span>
-                        <strong>{formatDuration(activeSession.elapsedSeconds)} / {activeSession.remainingMinutes ?? 22} min</strong>
+                        <strong>
+                          {formatDuration(activeSession.elapsedSeconds)} /{' '}
+                          {activeSession.remainingMinutes && activeSession.remainingMinutes > 0
+                            ? `${activeSession.remainingMinutes} min`
+                            : 'Calculating...'}
+                        </strong>
                       </div>
                       <div className="wp-detail-row">
                         <span>Current cost</span>
                         <strong>{formatGhs(activeSession.accruedCost)}</strong>
                       </div>
                       <div className="wp-detail-row">
-                        <span>Wallet balance</span>
-                        <strong>{formatGhs(activeSession.cardBalanceGhs ?? wallet.availableBalance)}</strong>
-                      </div>
-                      <div className="wp-detail-row">
-                        <span>Charging rate</span>
-                        <strong>{formatGhs(activeSession.tariffPerKwh || 5.00)} / kWh</strong>
-                      </div>
-                      <div className="wp-detail-row">
-                        <span>Held deposit</span>
+                        <span>Reserved for this session</span>
                         <strong>{formatGhs(activeSession.preauthHoldAmount)}</strong>
                       </div>
                       <div className="wp-detail-row">
-                        <span>Estimated wallet return</span>
+                        <span>Estimated return if stopped now</span>
                         <strong>{formatGhs(Math.max(0, activeSession.preauthHoldAmount - activeSession.accruedCost))}</strong>
+                      </div>
+                      <div className="wp-detail-row">
+                        <span>Charging rate</span>
+                        <strong>{formatGhs(activeSession.tariffPerKwh || 5.0)} / kWh</strong>
                       </div>
                       <div className="wp-notice">
                         <ShieldCheck size={17} />
                         <span>
-                          You are only billed for the exact energy delivered. Any unused deposit returns automatically to your wallet when you stop charging.
+                          Charging stops automatically when your target is reached. You can also tap{' '}
+                          <strong>Stop Charging</strong> anytime — you only pay for energy delivered, and unused money returns immediately.
                         </span>
                       </div>
                     </div>
@@ -2043,9 +2173,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                                   className={`${isPreparing ? 'wp-primary-button' : 'wp-outline-button'} wp-charge-outlet-btn`}
                                   disabled={!canStart}
                                   onClick={() => {
-                                    setSelectedStationId(st.id);
-                                    setSelectedConnectorId(c.connectorId);
-                                    startCharging(st, c.connectorId);
+                                    openChargeSetup(st, c.connectorId);
                                   }}
                                 >
                                   <Plug size={15} />
@@ -2231,6 +2359,36 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
         </main>
 
+        {activeSession && view !== 'charging' && (
+          <div className="wp-floating-session-bar" role="status" aria-live="polite">
+            <button
+              type="button"
+              className="wp-floating-session-info"
+              onClick={() => setView('charging')}
+            >
+              <span className="wp-status-dot wp-status-dot-green" />
+              <div>
+                <strong>
+                  Charging · {activeSession.kwhDelivered.toFixed(2)}
+                  {activeSession.targetKwh ? ` / ${activeSession.targetKwh.toFixed(1)}` : ''} kWh
+                </strong>
+                <span>
+                  {formatGhs(activeSession.accruedCost)} · {activeSession.connectorLabel || 'Outlet'} · Tap to view
+                </span>
+              </div>
+            </button>
+            <button
+              type="button"
+              className="wp-danger-button wp-floating-stop-btn"
+              disabled={stopBusy}
+              onClick={() => stopCharging()}
+            >
+              <Square size={13} />
+              <span>{stopBusy ? 'Stopping...' : 'Stop'}</span>
+            </button>
+          </div>
+        )}
+
         <nav className="wp-mobile-nav" aria-label="Primary navigation">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -2277,11 +2435,46 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
         }}
         onStartCharging={(st, cid) => {
           const fullStation = stations.find((s) => s.id === st.id || s.stationId === st.stationId) || selectedStation;
-          setSelectedStationId(fullStation.id);
-          setSelectedConnectorId(cid);
-          void startCharging(fullStation, cid);
+          openChargeSetup(fullStation, cid);
         }}
         onOpenTopup={() => setTopupOpen(true)}
+      />
+
+      <ChargeSetupModal
+        target={chargeSetupTarget}
+        walletBalance={wallet.availableBalance}
+        customTariffPerKwh={driver?.customTariffPerKwh}
+        busy={chargeBusy}
+        onClose={() => setChargeSetupTarget(null)}
+        onConfirmStart={(st, cid, targetKwh, targetCostGhs) =>
+          void startCharging(st, cid, targetKwh, targetCostGhs)
+        }
+        onTopUpShortfall={(shortfallGhs, stationId, connectorId, targetKwh) => {
+          const targetStation = stations.find(
+            (s) => s.stationId === stationId || s.id === stationId
+          );
+          const conn = targetStation?.connectors.find((c) => c.connectorId === connectorId);
+          const rate =
+            driver?.customTariffPerKwh && driver.customTariffPerKwh > 0
+              ? driver.customTariffPerKwh
+              : conn?.tariffPerKwh || 5.0;
+          const targetCostGhs = Number((targetKwh * rate).toFixed(2));
+          try {
+            sessionStorage.setItem(
+              'wilpower_pending_charge',
+              JSON.stringify({
+                stationId,
+                connectorId,
+                targetKwh,
+                targetCostGhs,
+                createdAt: Date.now(),
+              })
+            );
+          } catch {}
+          setTopupAmount(String(shortfallGhs));
+          setChargeSetupTarget(null);
+          setTopupOpen(true);
+        }}
       />
 
       {topupOpen && (

@@ -5486,3 +5486,350 @@ html[data-wp-theme='mint'] .wp-charge-inuse-badge,
 html[data-wp-theme='light'] .wp-charge-inuse-badge {
   color: #b45309;
 }
+
+/* ==========================================================================
+   Charge Amount Setup Modal (kWh / GH₵ Chooser) & Live Charging Controls
+   ========================================================================== */
+.wp-charge-setup-modal {
+  width: min(100%, 490px);
+}
+.wp-charge-setup-station {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  margin-bottom: 14px;
+}
+.wp-charge-setup-station-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: #bdf22e;
+}
+.wp-charge-setup-station-left > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.wp-charge-setup-station-left strong {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #f4f8f2 !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wp-charge-setup-station-left span {
+  font-size: 12px;
+  color: #b7cbb9 !important;
+}
+.wp-charge-setup-wallet-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(189, 242, 46, 0.14);
+  border: 1px solid rgba(189, 242, 46, 0.35);
+  color: #bdf22e;
+  font-size: 12px;
+  font-weight: 800;
+  flex: 0 0 auto;
+}
+.wp-charge-amount-input input {
+  font-size: 22px !important;
+  font-weight: 800 !important;
+  letter-spacing: -0.5px;
+}
+.wp-charge-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(74px, 1fr));
+  gap: 7px;
+  margin-bottom: 14px;
+}
+.wp-charge-presets button {
+  padding: 9px 6px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+.wp-charge-presets button strong {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #f4f8f2 !important;
+}
+.wp-charge-presets button small {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #9bb49e !important;
+}
+.wp-charge-presets button.is-selected {
+  background: #bdf22e !important;
+  border-color: #bdf22e !important;
+}
+.wp-charge-presets button.is-selected strong,
+.wp-charge-presets button.is-selected small {
+  color: #0d1710 !important;
+}
+.wp-charge-price-summary {
+  padding: 13px 15px;
+  border-radius: 15px;
+  border: 1px solid rgba(189, 242, 46, 0.28);
+  background: rgba(189, 242, 46, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.wp-charge-price-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  color: #c9ddc9;
+}
+.wp-charge-price-row strong {
+  font-size: 13.5px;
+  font-weight: 800;
+}
+.wp-charge-price-row.is-total {
+  padding: 6px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+.wp-charge-price-row.is-total span {
+  font-size: 13.5px;
+  font-weight: 700;
+}
+.wp-charge-price-row.is-total strong.is-lime {
+  font-size: 20px;
+  font-weight: 900;
+  color: #bdf22e !important;
+}
+.wp-charge-guarantee {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 11px 13px;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+  line-height: 1.45;
+  color: #b7cbb9;
+  margin-bottom: 14px;
+}
+.wp-charge-guarantee svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: #bdf22e;
+}
+.wp-charge-setup-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+/* Light / Mint overrides for ChargeSetupModal */
+html[data-wp-theme='mint'] .wp-charge-setup-station,
+html[data-wp-theme='light'] .wp-charge-setup-station,
+html[data-wp-theme='mint'] .wp-charge-guarantee,
+html[data-wp-theme='light'] .wp-charge-guarantee {
+  background: #f5f9f6 !important;
+  border-color: rgba(14, 33, 21, 0.14) !important;
+  color: #3d5844 !important;
+}
+html[data-wp-theme='mint'] .wp-charge-setup-station-left,
+html[data-wp-theme='light'] .wp-charge-setup-station-left,
+html[data-wp-theme='mint'] .wp-charge-guarantee svg,
+html[data-wp-theme='light'] .wp-charge-guarantee svg {
+  color: #3f6b0c !important;
+}
+html[data-wp-theme='mint'] .wp-charge-setup-station-left strong,
+html[data-wp-theme='light'] .wp-charge-setup-station-left strong {
+  color: #0e2115 !important;
+}
+html[data-wp-theme='mint'] .wp-charge-setup-station-left span,
+html[data-wp-theme='light'] .wp-charge-setup-station-left span {
+  color: #46604d !important;
+}
+html[data-wp-theme='mint'] .wp-charge-setup-wallet-pill,
+html[data-wp-theme='light'] .wp-charge-setup-wallet-pill {
+  background: #edf6ea !important;
+  border-color: rgba(63, 107, 12, 0.35) !important;
+  color: #2d5107 !important;
+}
+html[data-wp-theme='mint'] .wp-charge-presets button,
+html[data-wp-theme='light'] .wp-charge-presets button {
+  background: #f2f7f3 !important;
+  border-color: rgba(14, 33, 21, 0.16) !important;
+}
+html[data-wp-theme='mint'] .wp-charge-presets button strong,
+html[data-wp-theme='light'] .wp-charge-presets button strong {
+  color: #0e2115 !important;
+}
+html[data-wp-theme='mint'] .wp-charge-presets button small,
+html[data-wp-theme='light'] .wp-charge-presets button small {
+  color: #46604d !important;
+}
+html[data-wp-theme='mint'] .wp-charge-price-summary,
+html[data-wp-theme='light'] .wp-charge-price-summary {
+  background: #edf6ea !important;
+  border-color: rgba(63, 107, 12, 0.35) !important;
+}
+html[data-wp-theme='mint'] .wp-charge-price-row,
+html[data-wp-theme='light'] .wp-charge-price-row {
+  color: #284431 !important;
+}
+html[data-wp-theme='mint'] .wp-charge-price-row.is-total,
+html[data-wp-theme='light'] .wp-charge-price-row.is-total {
+  border-color: rgba(14, 33, 21, 0.12) !important;
+}
+html[data-wp-theme='mint'] .wp-charge-price-row.is-total strong.is-lime,
+html[data-wp-theme='light'] .wp-charge-price-row.is-total strong.is-lime {
+  color: #2d5107 !important;
+}
+
+/* Active Charging Target Progress, Handshake Banner, & Stop Controls */
+.wp-target-progress {
+  margin: 14px 0 4px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(189, 242, 46, 0.25);
+  background: rgba(189, 242, 46, 0.08);
+}
+.wp-target-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #d6e8d7;
+  margin-bottom: 8px;
+}
+.wp-target-progress-head strong {
+  color: #bdf22e;
+  font-weight: 800;
+}
+.wp-target-progress-track {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.wp-target-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #8bbd24, #bdf22e);
+  transition: width 400ms ease;
+}
+.wp-handshake-pill {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 12px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  border: 1px solid rgba(189, 242, 46, 0.28);
+  background: rgba(189, 242, 46, 0.1);
+  color: #e4f5c7;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.wp-charge-control-actions {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 10px;
+  margin-top: 4px;
+}
+.wp-stop-charge-main {
+  font-size: 14px !important;
+  font-weight: 800 !important;
+  min-height: 50px !important;
+}
+@media (max-width: 520px) {
+  .wp-charge-control-actions {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Floating Live Session Bar (visible across Map, Wallet, Overview while charging) */
+.wp-floating-session-bar {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(82px + var(--sab));
+  z-index: 65;
+  width: min(520px, calc(100% - 24px));
+  padding: 9px 11px 9px 14px;
+  border-radius: 16px;
+  border: 1px solid rgba(189, 242, 46, 0.45);
+  background: rgba(10, 24, 15, 0.94);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.wp-floating-session-info {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  flex: 1;
+}
+.wp-floating-session-info > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.wp-floating-session-info strong {
+  font-size: 13px;
+  font-weight: 800;
+  color: #f4f8f2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wp-floating-session-info span {
+  font-size: 11.5px;
+  color: #b7cbb9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wp-floating-stop-btn {
+  min-height: 36px !important;
+  padding: 0 13px !important;
+  border-radius: 11px !important;
+  font-size: 12.5px !important;
+  font-weight: 800 !important;
+  flex: 0 0 auto;
+}
+@media (min-width: 981px) {
+  .wp-floating-session-bar {
+    bottom: 24px;
+    left: calc(50% + 135px);
+  }
+}

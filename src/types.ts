@@ -221,6 +221,10 @@ export interface ActiveTelemetrySession {
   cardBalanceGhs?: number;
   currency: string;
   preauthHoldAmount: number;
+  targetKwh?: number;
+  targetCostGhs?: number;
+  autoStopTriggered?: boolean;
+  isRealHardware?: boolean;
   status: 'Preparing' | 'Charging' | 'SuspendedEVSE' | 'SuspendedEV' | 'Finishing' | 'Completed';
   stopReason?: OcppStopReason;
   meterValuesLog: Array<{
