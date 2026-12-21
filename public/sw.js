@@ -1,5 +1,5 @@
-// Wilpower cache v13 — crisp modal themes, teardrop EV map pin, and payment/history updates.
-const CACHE_NAME = 'wilpower-pwa-v13';
+// Wilpower cache v14 — polished Driver Profile & EV Garage modal layout, teardrop map pin, and payment/history updates.
+const CACHE_NAME = 'wilpower-pwa-v14';
 
 const STATIC_ASSETS = [
   '/',
