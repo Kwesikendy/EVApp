@@ -981,7 +981,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
     setSelectedStationId(station.id);
     setSelectedConnectorId(connector.connectorId);
-    setChargeSetupTarget({ station, connectorId: connector.connectorId });
+    void startCharging(station, connector.connectorId);
   }
 
   async function startCharging(
@@ -1453,7 +1453,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                     type="tel"
                     value={phoneInput}
                     onChange={(e) => setPhoneInput(e.target.value)}
-                    placeholder="024 890 1204"
+                    placeholder="024xxxxxx"
                     required
                   />
                 </div>
@@ -1542,6 +1542,19 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
     (typeof window !== 'undefined'
       ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ocpp/1.6/${activeChargeBoxId}`
       : `ws://localhost:5173/ocpp/1.6/${activeChargeBoxId}`);
+
+  const liveWalletBalance = activeSession
+    ? Math.max(
+        0,
+        Number(
+          (
+            (wallet?.availableBalance || 0) +
+            (wallet?.heldBalance || 0) -
+            (activeSession.accruedCost || 0)
+          ).toFixed(2)
+        )
+      )
+    : wallet?.availableBalance ?? 0;
 
   const deployedWsUrl = typeof window !== 'undefined'
     ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ocpp/1.6/${activeChargeBoxId}`
@@ -1792,7 +1805,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                     <span>Wallet</span>
                     <Wallet size={18} />
                   </span>
-                  <strong><em>{formatGhs(wallet?.availableBalance ?? 0)}</em></strong>
+                  <strong><em>{formatGhs(liveWalletBalance)}</em></strong>
                   <small>
                     {(wallet?.heldBalance ?? 0) > 0
                       ? `${formatGhs(wallet.heldBalance)} reserved for active charge`
@@ -1827,7 +1840,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   <div className="wp-balance-top">
                     <div>
                       <span className="wp-kicker">GHANA CEDI WALLET</span>
-                      <h3>{formatGhs(wallet?.availableBalance ?? 0)}</h3>
+                      <h3>{formatGhs(liveWalletBalance)}</h3>
                     </div>
                     <CreditCard size={20} />
                   </div>
@@ -1974,29 +1987,24 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                         style={{
                           background: `conic-gradient(var(--wp-lime) ${Math.min(
                             100,
-                            activeSession.targetKwh && activeSession.targetKwh > 0
-                              ? (activeSession.kwhDelivered / activeSession.targetKwh) * 100
-                              : activeSession.currentSocPercent
+                            activeSession.currentSocPercent > 0
+                              ? activeSession.currentSocPercent
+                              : activeSession.preauthHoldAmount > 0
+                                ? Math.max(4, (activeSession.accruedCost / activeSession.preauthHoldAmount) * 100)
+                                : 12
                           )}%, rgba(255,255,255,0.08) 0)`,
                         }}
                       >
                         <div>
-                          {activeSession.targetKwh && activeSession.targetKwh > 0 ? (
+                          {activeSession.currentSocPercent > 0 ? (
                             <>
-                              <strong>
-                                {Math.min(
-                                  100,
-                                  Math.round((activeSession.kwhDelivered / activeSession.targetKwh) * 100)
-                                )}%
-                              </strong>
-                              <span>
-                                {activeSession.kwhDelivered.toFixed(2)} / {activeSession.targetKwh.toFixed(2)} kWh
-                              </span>
+                              <strong>{Math.round(activeSession.currentSocPercent)}%</strong>
+                              <span>Car Battery · {activeSession.kwhDelivered.toFixed(2)} kWh</span>
                             </>
                           ) : (
                             <>
-                              <strong>{Math.round(activeSession.currentSocPercent)}%</strong>
-                              <span>Target {activeSession.targetSocPercent}%</span>
+                              <strong>{activeSession.kwhDelivered.toFixed(2)}</strong>
+                              <span>kWh · {formatGhs(activeSession.accruedCost)} spent</span>
                             </>
                           )}
                         </div>
@@ -2045,16 +2053,16 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
                       <div className="wp-charge-stats">
                         <div>
-                          <strong>{activeSession.currentPowerKw.toFixed(1)} kW</strong>
-                          <span>Charging Speed</span>
+                          <strong>{formatGhs(activeSession.accruedCost)}</strong>
+                          <span>Spent So Far</span>
+                        </div>
+                        <div>
+                          <strong>{formatGhs(liveWalletBalance)}</strong>
+                          <span>Wallet Left</span>
                         </div>
                         <div>
                           <strong>{activeSession.kwhDelivered.toFixed(2)} kWh</strong>
                           <span>Energy Added</span>
-                        </div>
-                        <div>
-                          <strong>{formatGhs(activeSession.accruedCost)}</strong>
-                          <span>Current Cost</span>
                         </div>
                       </div>
 
@@ -2081,17 +2089,13 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                     </div>
 
                     <div className="wp-detail-card">
-                      <h2>Session Summary</h2>
-                      {activeSession.targetKwh && activeSession.targetKwh > 0 && (
-                        <div className="wp-detail-row">
-                          <span>Selected energy target</span>
-                          <strong>
-                            {activeSession.targetKwh.toFixed(2)} kWh ({formatGhs(activeSession.targetCostGhs ?? activeSession.preauthHoldAmount)})
-                          </strong>
-                        </div>
-                      )}
+                      <h2>Pay-As-You-Go Summary</h2>
                       <div className="wp-detail-row">
-                        <span>Energy delivered</span>
+                        <span>Charging speed</span>
+                        <strong>{activeSession.currentPowerKw.toFixed(1)} kW</strong>
+                      </div>
+                      <div className="wp-detail-row">
+                        <span>Energy added</span>
                         <strong>{activeSession.kwhDelivered.toFixed(2)} kWh</strong>
                       </div>
                       {activeSession.currentSocPercent > 0 && (
@@ -2101,35 +2105,26 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                         </div>
                       )}
                       <div className="wp-detail-row">
-                        <span>Charging time / Est. remaining</span>
-                        <strong>
-                          {formatDuration(activeSession.elapsedSeconds)} /{' '}
-                          {activeSession.remainingMinutes && activeSession.remainingMinutes > 0
-                            ? `${activeSession.remainingMinutes} min`
-                            : 'Calculating...'}
-                        </strong>
-                      </div>
-                      <div className="wp-detail-row">
-                        <span>Current cost</span>
+                        <span>Spent so far</span>
                         <strong>{formatGhs(activeSession.accruedCost)}</strong>
                       </div>
                       <div className="wp-detail-row">
-                        <span>Reserved for this session</span>
-                        <strong>{formatGhs(activeSession.preauthHoldAmount)}</strong>
-                      </div>
-                      <div className="wp-detail-row">
-                        <span>Estimated return if stopped now</span>
-                        <strong>{formatGhs(Math.max(0, activeSession.preauthHoldAmount - activeSession.accruedCost))}</strong>
+                        <span>Wallet remaining</span>
+                        <strong>{formatGhs(liveWalletBalance)}</strong>
                       </div>
                       <div className="wp-detail-row">
                         <span>Charging rate</span>
                         <strong>{formatGhs(activeSession.tariffPerKwh || 5.0)} / kWh</strong>
                       </div>
+                      <div className="wp-detail-row">
+                        <span>Time elapsed</span>
+                        <strong>{formatDuration(activeSession.elapsedSeconds)}</strong>
+                      </div>
                       <div className="wp-notice">
                         <ShieldCheck size={17} />
                         <span>
-                          Charging stops automatically when your target is reached. You can also tap{' '}
-                          <strong>Stop Charging</strong> anytime. You only pay for energy delivered, and unused funds return immediately.
+                          Pay-as-you-go: your wallet updates live as you charge. Tap{' '}
+                          <strong>Stop Charging</strong> whenever your car reaches the percentage you want, and you are only billed for what you used.
                         </span>
                       </div>
                     </div>
@@ -2236,20 +2231,22 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                                   key={c.connectorId}
                                   type="button"
                                   className={`${isPreparing ? 'wp-primary-button' : 'wp-outline-button'} wp-charge-outlet-btn`}
-                                  disabled={!canStart}
+                                  disabled={!canStart || chargeBusy}
                                   onClick={() => {
                                     openChargeSetup(st, c.connectorId);
                                   }}
                                 >
                                   <Plug size={15} />
                                   <span>
-                                    {isPreparing
-                                      ? `Start Charging · ${gunLabel} (Cable Plugged In)`
-                                      : canStart
-                                        ? st.connectors.length > 1
-                                          ? `Start Charging · ${gunLabel}`
-                                          : 'Start Charging'
-                                        : `${gunLabel} · ${c.status}`}
+                                    {chargeBusy
+                                      ? 'Starting Charger...'
+                                      : isPreparing
+                                        ? `Start Charging · ${gunLabel} (Cable Plugged In)`
+                                        : canStart
+                                          ? st.connectors.length > 1
+                                            ? `Start Charging · ${gunLabel}`
+                                            : 'Start Charging'
+                                          : `${gunLabel} · ${c.status}`}
                                   </span>
                                 </button>
                               );
@@ -2365,7 +2362,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   <div className="wp-credit-heading">
                     <div>
                       <span className="wp-kicker">AVAILABLE BALANCE</span>
-                      <h2>{formatGhs(wallet.availableBalance)}</h2>
+                      <h2>{formatGhs(liveWalletBalance)}</h2>
                     </div>
                     <Wallet size={22} />
                   </div>
@@ -2626,7 +2623,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   <input
                     value={topupPhone}
                     onChange={(e) => setTopupPhone(e.target.value)}
-                    placeholder="024 890 1204"
+                    placeholder="024xxxxxx"
                     required
                   />
                 </label>
@@ -2725,7 +2722,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                     type="tel"
                     value={profilePaymentPhone}
                     onChange={(e) => setProfilePaymentPhone(e.target.value)}
-                    placeholder="024 890 1204"
+                    placeholder="024xxxxxx"
                   />
                 </label>
                 <label className="wp-field">

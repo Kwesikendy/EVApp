@@ -2359,8 +2359,9 @@ app.post(['/api/ocpp/remote-start', '/api/charge/start'], async (req, res) => {
       targetKwh = Number((targetCostGhs / effectiveTariff).toFixed(2));
       effectiveHoldAmount = targetCostGhs;
     } else {
+      // True Pay-As-You-Go mode: require min GH₵ 5.00, authorize up to the driver's full available wallet balance,
+      // deduct live as energy is consumed, and settle ONLY what they actually spent when they tap Stop Charging.
       const minStart = 5;
-      const requestedHold = Math.max(minStart, Number(preauthHoldAmount) || 25);
       if (preWallet.availableBalance < minStart) {
         res.status(402).json({
           error: `Minimum GH₵ ${minStart.toFixed(2)} wallet balance required to start charging. Available: GH₵ ${preWallet.availableBalance.toFixed(2)}.`,
@@ -2371,9 +2372,9 @@ app.post(['/api/ocpp/remote-start', '/api/charge/start'], async (req, res) => {
         });
         return;
       }
-      effectiveHoldAmount = Number(Math.min(requestedHold, preWallet.availableBalance).toFixed(2));
-      targetCostGhs = effectiveHoldAmount;
-      targetKwh = Number((effectiveHoldAmount / effectiveTariff).toFixed(2));
+      effectiveHoldAmount = Number(preWallet.availableBalance.toFixed(2));
+      targetCostGhs = 0;
+      targetKwh = undefined;
     }
 
     if (preWallet.availableBalance < effectiveHoldAmount) {
@@ -2391,7 +2392,9 @@ app.post(['/api/ocpp/remote-start', '/api/charge/start'], async (req, res) => {
     const holdRes = holdUserEscrow(
       driverPhone,
       effectiveHoldAmount,
-      `${station.name} (${targetKwh?.toFixed(2)} kWh target)`
+      targetKwh && targetKwh > 0
+        ? `${station.name} (${targetKwh.toFixed(2)} kWh target)`
+        : `${station.name} (Pay-as-you-go)`
     );
     if (!holdRes.success) {
       res.status(402).json({
@@ -2450,7 +2453,7 @@ app.post(['/api/ocpp/remote-start', '/api/charge/start'], async (req, res) => {
     temperatureC: 34.5,
     accruedCost: 0,
     tariffPerKwh: effectiveTariff,
-    cardBalanceGhs: currentWallet.availableBalance,
+    cardBalanceGhs: Number((currentWallet.availableBalance + currentWallet.heldBalance).toFixed(2)),
     currency: 'GHS',
     preauthHoldAmount: isFleet ? 0 : effectiveHoldAmount,
     targetKwh,
@@ -2539,7 +2542,9 @@ app.post(['/api/ocpp/remote-start', '/api/charge/start'], async (req, res) => {
   res.json({
     success: true,
     deliveredViaWebSocket,
-    message: `Charging started on ${newSession.connectorLabel || 'Outlet'} (target ${targetKwh ? `${targetKwh} kWh · GH₵ ${targetCostGhs.toFixed(2)}` : `GH₵ ${effectiveHoldAmount.toFixed(2)}`}).`,
+    message: targetKwh
+      ? `Charging started on ${newSession.connectorLabel || 'Outlet'} (target ${targetKwh} kWh · GH₵ ${targetCostGhs.toFixed(2)}).`
+      : `Charging started on ${newSession.connectorLabel || 'Outlet'}. Pay-as-you-go active (wallet GH₵ ${effectiveHoldAmount.toFixed(2)}).`,
     session: newSession,
     wallet: getUserWallet(driverPhone),
   });

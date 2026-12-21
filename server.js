@@ -6592,7 +6592,6 @@ app.post(["/api/ocpp/remote-start", "/api/charge/start"], async (req, res) => {
       effectiveHoldAmount = targetCostGhs;
     } else {
       const minStart = 5;
-      const requestedHold = Math.max(minStart, Number(preauthHoldAmount) || 25);
       if (preWallet.availableBalance < minStart) {
         res.status(402).json({
           error: `Minimum GH\u20B5 ${minStart.toFixed(2)} wallet balance required to start charging. Available: GH\u20B5 ${preWallet.availableBalance.toFixed(2)}.`,
@@ -6603,9 +6602,9 @@ app.post(["/api/ocpp/remote-start", "/api/charge/start"], async (req, res) => {
         });
         return;
       }
-      effectiveHoldAmount = Number(Math.min(requestedHold, preWallet.availableBalance).toFixed(2));
-      targetCostGhs = effectiveHoldAmount;
-      targetKwh = Number((effectiveHoldAmount / effectiveTariff).toFixed(2));
+      effectiveHoldAmount = Number(preWallet.availableBalance.toFixed(2));
+      targetCostGhs = 0;
+      targetKwh = void 0;
     }
     if (preWallet.availableBalance < effectiveHoldAmount) {
       const shortfall = Number((effectiveHoldAmount - preWallet.availableBalance).toFixed(2));
@@ -6621,7 +6620,7 @@ app.post(["/api/ocpp/remote-start", "/api/charge/start"], async (req, res) => {
     const holdRes = holdUserEscrow(
       driverPhone,
       effectiveHoldAmount,
-      `${station.name} (${targetKwh?.toFixed(2)} kWh target)`
+      targetKwh && targetKwh > 0 ? `${station.name} (${targetKwh.toFixed(2)} kWh target)` : `${station.name} (Pay-as-you-go)`
     );
     if (!holdRes.success) {
       res.status(402).json({
@@ -6671,7 +6670,7 @@ app.post(["/api/ocpp/remote-start", "/api/charge/start"], async (req, res) => {
     temperatureC: 34.5,
     accruedCost: 0,
     tariffPerKwh: effectiveTariff,
-    cardBalanceGhs: currentWallet.availableBalance,
+    cardBalanceGhs: Number((currentWallet.availableBalance + currentWallet.heldBalance).toFixed(2)),
     currency: "GHS",
     preauthHoldAmount: isFleet ? 0 : effectiveHoldAmount,
     targetKwh,
@@ -6752,7 +6751,7 @@ app.post(["/api/ocpp/remote-start", "/api/charge/start"], async (req, res) => {
   res.json({
     success: true,
     deliveredViaWebSocket,
-    message: `Charging started on ${newSession.connectorLabel || "Outlet"} (target ${targetKwh ? `${targetKwh} kWh \xB7 GH\u20B5 ${targetCostGhs.toFixed(2)}` : `GH\u20B5 ${effectiveHoldAmount.toFixed(2)}`}).`,
+    message: targetKwh ? `Charging started on ${newSession.connectorLabel || "Outlet"} (target ${targetKwh} kWh \xB7 GH\u20B5 ${targetCostGhs.toFixed(2)}).` : `Charging started on ${newSession.connectorLabel || "Outlet"}. Pay-as-you-go active (wallet GH\u20B5 ${effectiveHoldAmount.toFixed(2)}).`,
     session: newSession,
     wallet: getUserWallet(driverPhone)
   });

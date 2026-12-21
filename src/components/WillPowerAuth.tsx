@@ -253,7 +253,7 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
               <span className="wp-input-wrap">
                 <span className="wp-country">GH <small>+233</small></span>
                 <Phone size={17} aria-hidden="true" />
-                <input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="024 890 1204" type="tel" autoComplete="tel" />
+                <input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="024xxxxxx" type="tel" autoComplete="tel" />
               </span>
             </label>
 
@@ -267,7 +267,7 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
                     <input
                       value={paymentPhone}
                       onChange={(event) => setPaymentPhone(event.target.value)}
-                      placeholder="Same as mobile number if left blank"
+                      placeholder="024xxxxxx (optional)"
                       type="tel"
                       autoComplete="tel"
                     />

@@ -1,5 +1,5 @@
-// Wilpower cache v27 - persistent OCPP disconnect log, active-session reconnect reassociation, verified Escrow Guard, disconnect-proof Charging screen.
-const CACHE_NAME = 'wilpower-pwa-v27';
+// Wilpower cache v28 - instant Pay-As-You-Go charging with live wallet countdown + 024xxxxxx signup placeholder.
+const CACHE_NAME = 'wilpower-pwa-v28';
 
 const STATIC_ASSETS = [
   '/',
