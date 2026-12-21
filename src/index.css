@@ -5380,6 +5380,9 @@ html[data-wp-theme='light'] .wp-profile-support-footer {
 .wp-profile-support-footer .wp-profile-support-card {
   margin: 0 !important;
 }
+.wp-toast {
+  z-index: 1500 !important;
+}
 @media (max-width: 600px) {
   .wp-profile-grid {
     grid-template-columns: 1fr;

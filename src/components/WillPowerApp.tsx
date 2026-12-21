@@ -672,18 +672,61 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
   function handleAvatarSelected(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      notify('Select a PNG, JPG, or WebP image for your profile photo.');
+    if (file.type && !file.type.startsWith('image/')) {
+      notify('Please choose a photo (JPG, PNG, or WebP).');
       return;
     }
-    if (file.size > 320_000) {
-      notify('Choose an image smaller than 320 KB so your profile loads fast.');
+    if (file.size > 25_000_000) {
+      notify('That image is too large (max 25 MB). Please choose a smaller photo.');
       return;
     }
+
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') setProfileAvatar(reader.result);
+      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!rawDataUrl) {
+        notify('Could not read that photo. Please try another image.');
+        return;
+      }
+
+      // Automatically resize & center-crop any phone photo (e.g. 5-15 MB) into a crisp 320x320 JPEG (~25 KB)
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const size = 320;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            setProfileAvatar(rawDataUrl.slice(0, 440_000));
+            return;
+          }
+          const minSide = Math.min(img.width, img.height);
+          const sx = Math.max(0, (img.width - minSide) / 2);
+          const sy = Math.max(0, (img.height - minSide) / 2);
+          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+          const compressed = canvas.toDataURL('image/jpeg', 0.84);
+          setProfileAvatar(compressed);
+          notify('Profile photo selected. Tap Save Driver Profile to save.');
+        } catch {
+          if (rawDataUrl.length <= 440_000) {
+            setProfileAvatar(rawDataUrl);
+            notify('Profile photo selected. Tap Save Driver Profile to save.');
+          } else {
+            notify('Could not process that photo format. Please try a JPG or PNG image.');
+          }
+        }
+      };
+      img.onerror = () => {
+        notify('Could not open that photo. Please choose a JPG or PNG image.');
+      };
+      img.src = rawDataUrl;
+    };
+    reader.onerror = () => {
+      notify('Could not read the selected file. Please try again.');
     };
     reader.readAsDataURL(file);
   }

@@ -1,5 +1,5 @@
-// Wilpower cache v15 — Support at bottom of Profile, collapsible EV Garage, native OS camera permission bridge.
-const CACHE_NAME = 'wilpower-pwa-v15';
+// Wilpower cache v16 — auto-compressed profile photo uploads + above-modal toast visibility.
+const CACHE_NAME = 'wilpower-pwa-v16';
 
 const STATIC_ASSETS = [
   '/',
