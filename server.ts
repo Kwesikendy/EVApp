@@ -478,13 +478,30 @@ function finalizeAndSettleSession(
 ): { session: ActiveTelemetrySession; actualCost: number; refundedAmount: number } {
   const finished: ActiveTelemetrySession = { ...session };
   const rate = finished.tariffPerKwh || 5.0;
+  const stationObj = STATIONS.find((st) => st.stationId === finished.stationId);
+  const connObj = stationObj?.connectors.find((c) => c.connectorId === finished.connectorId);
+  const maxPowerKw = connObj?.maxPowerKw || 160;
+  const durationSec = Math.max(
+    10,
+    finished.elapsedSeconds || Math.round((Date.now() - (finished.startTime || Date.now())) / 1000)
+  );
+  const maxPhysicallyPossibleKwh = Number((((maxPowerKw * durationSec) / 3600) * 1.25 + 0.5).toFixed(3));
+
   if (meterStopWh !== undefined && finished.meterStartWh !== undefined && meterStopWh >= finished.meterStartWh) {
     const deltaKwh = Math.max(0, (meterStopWh - finished.meterStartWh) / 1000);
-    if (deltaKwh > 0 || finished.isRealHardware) {
+    const isUnanchoredLifetimeOdometer =
+      finished.meterStartWh === 0 && deltaKwh > maxPhysicallyPossibleKwh;
+    if (isUnanchoredLifetimeOdometer) {
+      console.warn(
+        `[OCPP Metering Guard] Ignored unanchored lifetime reading on ${finished.stationId} Outlet ${finished.connectorId}: ${deltaKwh.toFixed(2)} kWh in ${durationSec}s (physical max ${maxPhysicallyPossibleKwh.toFixed(2)} kWh). Keeping ${(finished.kwhDelivered || 0).toFixed(3)} kWh.`
+      );
+      finished.meterStartWh = meterStopWh;
+      finished.meterStopWh = meterStopWh;
+    } else if (deltaKwh > 0 || finished.isRealHardware) {
       finished.kwhDelivered = Number(deltaKwh.toFixed(3));
       finished.accruedCost = Number((finished.kwhDelivered * rate).toFixed(2));
+      finished.meterStopWh = meterStopWh;
     }
-    finished.meterStopWh = meterStopWh;
   }
   // Never charge a driver more than their selected/held target budget
   const cappedCost =

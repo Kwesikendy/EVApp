@@ -455,6 +455,12 @@ export class Ocpp16Engine {
   private nextTransactionId = 98420;
   /** Which outlet each transaction belongs to, so Stop/Meter frames never cross over between guns. */
   private txMeta = new Map<number, { connectorId: number; meterStartWh: number; replay: boolean }>();
+  /** Last known lifetime meter reading (Wh) per station:connector, used to detect unanchored 0-start frames. */
+  private lastKnownMeterWh = new Map<string, number>();
+
+  public getLastKnownMeterWh(chargeBoxId: string, connectorId: number): number | undefined {
+    return this.lastKnownMeterWh.get(`${this.normalizeChargeBoxId(chargeBoxId)}:${connectorId}`);
+  }
 
   public seedTransactionCounter(highestSeen: number): void {
     if (Number.isFinite(highestSeen) && highestSeen > this.nextTransactionId) {
@@ -988,6 +994,9 @@ export class Ocpp16Engine {
           }
         }
 
+        if (isRealHardware && meterStartWh > 0) {
+          this.lastKnownMeterWh.set(`${chargeBoxId}:${connectorId}`, Math.round(meterStartWh));
+        }
         this.txMeta.set(transactionId, { connectorId, meterStartWh, replay: false });
         if (isRealHardware) {
           rhw.lastStartTransaction = {
@@ -1055,10 +1064,24 @@ export class Ocpp16Engine {
                     replay: false,
                   });
                 }
+                if (isRealHardware && valWh > 0 && mvConnectorId) {
+                  this.lastKnownMeterWh.set(`${chargeBoxId}:${mvConnectorId}`, Math.round(valWh));
+                }
                 if (active) {
-                  // Anchor lifetime register if meterStartWh wasn't initialized from StartTransaction yet
-                  if ((active.meterStartWh === undefined || active.meterStartWh === 0) && valWh > 5000 && active.elapsedSeconds < 25) {
+                  const connMaxKw =
+                    station?.connectors.find((c) => c.connectorId === (mvConnectorId ?? active.connectorId))?.maxPowerKw || 160;
+                  const elapsedSec = Math.max(
+                    5,
+                    active.elapsedSeconds || Math.round((Date.now() - (active.startTime || Date.now())) / 1000)
+                  );
+                  const maxPossibleWh = Math.max(2000, Math.round(((connMaxKw * 1000 * elapsedSec) / 3600) * 1.25));
+                  // Anchor lifetime register whenever StartTransaction sent meterStart=0 (no 25s cutoff!)
+                  if ((active.meterStartWh === undefined || active.meterStartWh === 0) && valWh > maxPossibleWh) {
                     active.meterStartWh = Math.round(valWh);
+                    const meta = mvTransactionId !== undefined ? this.txMeta.get(mvTransactionId) : undefined;
+                    if (meta && meta.meterStartWh === 0) {
+                      meta.meterStartWh = Math.round(valWh);
+                    }
                   }
                   const startWh = active.meterStartWh || 0;
                   const deltaWh = Math.max(0, valWh - startWh);
@@ -1137,6 +1160,9 @@ export class Ocpp16Engine {
         const meterStopWh = payload.meterStop !== undefined ? Number(payload.meterStop) : undefined;
         const txId = payload.transactionId !== undefined ? Number(payload.transactionId) : undefined;
         const stopMeta = txId !== undefined ? this.txMeta.get(txId) : undefined;
+        if (isRealHardware && meterStopWh && meterStopWh > 0 && stopMeta?.connectorId) {
+          this.lastKnownMeterWh.set(`${chargeBoxId}:${stopMeta.connectorId}`, Math.round(meterStopWh));
+        }
         const isReplayStop = Boolean(stopMeta?.replay);
         if (!isReplayStop && this.ctx.onRemoteStopSession) {
           this.ctx.onRemoteStopSession({

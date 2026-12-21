@@ -181,5 +181,59 @@ assert.equal(activeSession?.kwhDelivered, 5.05);
 assert.equal(autoStopFiredCount, 1, 'Auto-stop MUST fire immediately when real hardware reaches chosen 5.0 kWh target!');
 assert.equal(engine.getLastTransactionId('CL-KSI-001', 1), activeSession?.transactionId, 'Last transactionId must be tracked per connector');
 
+// 4. Regression test: meterStart=0 and first MeterValues arrives at 38s with lifetime odometer 106,900 Wh
+// Must anchor meterStartWh=106900 (0.000 kWh), NOT bill 106.90 kWh!
+activeSession.meterStartWh = 0;
+activeSession.meterStopWh = 0;
+activeSession.kwhDelivered = 0;
+activeSession.accruedCost = 0;
+activeSession.elapsedSeconds = 38;
+activeSession.autoStopTriggered = false;
+engine.handleChargePointCall(
+  'CL-KSI-001',
+  'MeterValues',
+  {
+    connectorId: 1,
+    transactionId: activeSession.transactionId,
+    meterValue: [
+      {
+        timestamp: new Date().toISOString(),
+        sampledValue: [
+          { value: '106900', measurand: 'Energy.Active.Import.Register', unit: 'Wh', location: 'Outlet' },
+          { value: '40000', measurand: 'Power.Active.Import', unit: 'W', location: 'Outlet' },
+        ],
+      },
+    ],
+  },
+  'mv-odometer-anchor',
+  true
+);
+assert.equal(activeSession.meterStartWh, 106900, 'Must anchor lifetime odometer even after 38s');
+assert.equal(activeSession.kwhDelivered, 0, 'Anchored first reading must be 0 kWh, never 106.90 kWh');
+assert.equal(activeSession.accruedCost, 0, 'Anchored first reading cost must be GH₵ 0.00');
+
+// Next reading 500 Wh later must report exact 0.500 kWh = GH₵ 2.50
+activeSession.elapsedSeconds = 65;
+engine.handleChargePointCall(
+  'CL-KSI-001',
+  'MeterValues',
+  {
+    connectorId: 1,
+    transactionId: activeSession.transactionId,
+    meterValue: [
+      {
+        timestamp: new Date().toISOString(),
+        sampledValue: [
+          { value: '107400', measurand: 'Energy.Active.Import.Register', unit: 'Wh', location: 'Outlet' },
+        ],
+      },
+    ],
+  },
+  'mv-odometer-delta',
+  true
+);
+assert.equal(activeSession.kwhDelivered, 0.5, 'Exact consumption after anchor must be 0.500 kWh');
+assert.equal(activeSession.accruedCost, 2.5, 'Exact cost for 0.500 kWh must be GH₵ 2.50');
+
 console.log('ALL REAL MAXPOWER OCPP 1.6J METERING & TARGET-KWH AUTO-STOP TESTS PASSED!');
 process.exit(0);

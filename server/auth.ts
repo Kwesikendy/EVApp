@@ -1069,16 +1069,18 @@ export function settleAndReleaseEscrow(
   user.updatedAt = new Date().toISOString();
 
   if (!user.transactions) user.transactions = [];
-  user.transactions.unshift({
-    id: `rel-${Date.now()}`,
-    timestamp: new Date().toISOString(),
-    amount: effectiveHold,
-    type: 'PREAUTH_RELEASE',
-    status: 'RELEASED',
-    provider: user.defaultPaymentMethod === 'MASTERCARD' ? 'CARD' : 'MOMO',
-    reference: `REL-${Date.now()}`,
-    description: `Release of GH₵ ${effectiveHold.toFixed(2)} pre-auth security hold`,
-  });
+  if (refund > 0) {
+    user.transactions.unshift({
+      id: `rel-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      amount: refund,
+      type: 'PREAUTH_RELEASE',
+      status: 'RELEASED',
+      provider: user.defaultPaymentMethod === 'MASTERCARD' ? 'CARD' : 'MOMO',
+      reference: `REL-${Date.now()}`,
+      description: `Unused hold returned: GH₵ ${refund.toFixed(2)} (from GH₵ ${effectiveHold.toFixed(2)} hold)`,
+    });
+  }
 
   user.transactions.unshift({
     id: `settle-${Date.now()}`,

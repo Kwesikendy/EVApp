@@ -1,5 +1,5 @@
-// Wilpower cache v21 - per-outlet energy, charger meter ledger, quieter admin.
-const CACHE_NAME = 'wilpower-pwa-v21';
+// Wilpower cache v22 - lifetime odometer metering guard + accurate net refund trail.
+const CACHE_NAME = 'wilpower-pwa-v22';
 
 const STATIC_ASSETS = [
   '/',

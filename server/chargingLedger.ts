@@ -237,6 +237,29 @@ export async function initChargingLedgerStore(existingUsers: UserProfile[] = [])
   }
 
   // Backfill any historical CHARGE_SETTLEMENT records from user profiles so past charging revenue is included
+  // Repair any legacy record corrupted by an unanchored lifetime meter reading (e.g. 106.90 kWh in < 2 min)
+  let sanitizedLegacy = 0;
+  for (const rec of CHARGING_RECORDS.values()) {
+    const durSec = Math.max(
+      0,
+      Math.round((new Date(rec.endedAt).getTime() - new Date(rec.startedAt).getTime()) / 1000)
+    );
+    const impossibleForCost = rec.kwhDelivered > 50 && rec.amountGhs <= 30 && rec.kwhDelivered * 4 > rec.amountGhs * 4;
+    const isKnownBadRef = rec.reference === 'STMT-ses-1797881186727';
+    if (isKnownBadRef || (impossibleForCost && durSec < 120)) {
+      if (rec.kwhDelivered !== 0) {
+        rec.kwhDelivered = 0;
+        rec.chargerKwh = undefined;
+        persistRecordToCloud(rec);
+        sanitizedLegacy++;
+      }
+    }
+  }
+  if (sanitizedLegacy > 0) {
+    saveToDisk();
+    console.log(`[Charging Ledger] Cleaned ${sanitizedLegacy} legacy lifetime-meter spike record(s).`);
+  }
+
   if (existingUsers.length > 0) {
     let added = 0;
     for (const u of existingUsers) {
@@ -249,8 +272,12 @@ export async function initChargingLedgerStore(existingUsers: UserProfile[] = [])
           (r) => (tx.reference && r.reference === tx.reference) || r.id === tx.id
         );
         if (duplicate) continue;
-        const kwh = extractTransactionKwh(tx);
+        const rawKwh = extractTransactionKwh(tx);
         const amount = Number(tx.amount || 0);
+        const kwh =
+          tx.reference === 'STMT-ses-1797881186727' || (rawKwh > 50 && amount <= 30)
+            ? 0
+            : rawKwh;
         const rec: ChargingRevenueRecord = {
           id: stableId,
           sessionId: tx.reference || tx.id,
@@ -371,9 +398,18 @@ export function attachChargerReading(p: {
     if (!match || new Date(r.endedAt) > new Date(match.endedAt)) match = r;
   }
   if (!match) return false;
+  const candidateKwh = Number(((p.meterStopWh - p.meterStartWh) / 1000).toFixed(3));
+  const durSec = Math.max(
+    10,
+    Math.round((new Date(match.endedAt).getTime() - new Date(match.startedAt).getTime()) / 1000)
+  );
+  const maxPossibleKwh = Number((((160 * durSec) / 3600) * 1.25 + 0.5).toFixed(3));
+  if (p.meterStartWh === 0 && candidateKwh > maxPossibleKwh) {
+    return false;
+  }
   match.chargerMeterStartWh = Math.round(p.meterStartWh);
   match.chargerMeterStopWh = Math.round(p.meterStopWh);
-  match.chargerKwh = Number(((p.meterStopWh - p.meterStartWh) / 1000).toFixed(3));
+  match.chargerKwh = candidateKwh;
   saveToDisk();
   persistRecordToCloud(match);
   return true;
@@ -428,8 +464,12 @@ export function buildChargingRevenueDashboard(
           (tx.reference && r.sessionId && tx.reference.includes(r.sessionId))
       );
       if (already) continue;
-      const kwh = extractTransactionKwh(tx);
+      const rawKwh = extractTransactionKwh(tx);
       const amt = Number(tx.amount || 0);
+      const kwh =
+        tx.reference === 'STMT-ses-1797881186727' || (rawKwh > 50 && amt <= 30)
+          ? 0
+          : rawKwh;
       const id = `tx-${tx.reference || tx.id}`;
       recordsMap.set(id, {
         id,
@@ -725,19 +765,37 @@ export function buildChargingRevenueDashboard(
           detail: tx.description || 'Paid for EV charging',
         });
       } else if (tx.type === 'PREAUTH_RELEASE' || tx.type === 'REFUND') {
-        totalRefundedToWalletsGhs += amt;
-        moneyTrail.push({
-          id: tx.id,
-          timestamp: tx.timestamp,
-          driverName: name,
-          driverPhone: u.phoneNumber,
-          eventType: 'REFUND_RETURNED',
-          direction: 'REFUND',
-          routeLabel: 'Unused Hold -> Returned to Driver Wallet',
-          amountGhs: Number(amt.toFixed(2)),
-          reference: tx.reference,
-          detail: tx.description || 'Unused balance returned',
-        });
+        let netRefund = amt;
+        // Legacy PREAUTH_RELEASE logged the full pre-auth hold before deducting settlement; compute true unused refund
+        if (tx.type === 'PREAUTH_RELEASE' && /Release of GH/i.test(tx.description || '')) {
+          const relMs = new Date(tx.timestamp).getTime();
+          const pairedSettle = (u.transactions || []).find(
+            (other) =>
+              other.type === 'CHARGE_SETTLEMENT' &&
+              Math.abs(new Date(other.timestamp).getTime() - relMs) <= 5000
+          );
+          if (pairedSettle) {
+            netRefund = Math.max(0, Number((amt - Number(pairedSettle.amount || 0)).toFixed(2)));
+          }
+        }
+        if (netRefund > 0) {
+          totalRefundedToWalletsGhs += netRefund;
+          moneyTrail.push({
+            id: tx.id,
+            timestamp: tx.timestamp,
+            driverName: name,
+            driverPhone: u.phoneNumber,
+            eventType: 'REFUND_RETURNED',
+            direction: 'REFUND',
+            routeLabel: 'Unused Hold -> Returned to Driver Wallet',
+            amountGhs: Number(netRefund.toFixed(2)),
+            reference: tx.reference,
+            detail:
+              tx.type === 'PREAUTH_RELEASE' && /Release of GH/i.test(tx.description || '')
+                ? `Unused hold returned: GH₵ ${netRefund.toFixed(2)}`
+                : tx.description || 'Unused balance returned',
+          });
+        }
       }
     }
   }

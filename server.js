@@ -784,16 +784,18 @@ function settleAndReleaseEscrow(phoneNumber, actualCost, holdAmount, sessionDeta
   }
   user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   if (!user.transactions) user.transactions = [];
-  user.transactions.unshift({
-    id: `rel-${Date.now()}`,
-    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-    amount: effectiveHold,
-    type: "PREAUTH_RELEASE",
-    status: "RELEASED",
-    provider: user.defaultPaymentMethod === "MASTERCARD" ? "CARD" : "MOMO",
-    reference: `REL-${Date.now()}`,
-    description: `Release of GH\u20B5 ${effectiveHold.toFixed(2)} pre-auth security hold`
-  });
+  if (refund > 0) {
+    user.transactions.unshift({
+      id: `rel-${Date.now()}`,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      amount: refund,
+      type: "PREAUTH_RELEASE",
+      status: "RELEASED",
+      provider: user.defaultPaymentMethod === "MASTERCARD" ? "CARD" : "MOMO",
+      reference: `REL-${Date.now()}`,
+      description: `Unused hold returned: GH\u20B5 ${refund.toFixed(2)} (from GH\u20B5 ${effectiveHold.toFixed(2)} hold)`
+    });
+  }
   user.transactions.unshift({
     id: `settle-${Date.now()}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
@@ -1117,6 +1119,27 @@ async function initChargingLedgerStore(existingUsers = []) {
       }
     }
   }
+  let sanitizedLegacy = 0;
+  for (const rec of CHARGING_RECORDS.values()) {
+    const durSec = Math.max(
+      0,
+      Math.round((new Date(rec.endedAt).getTime() - new Date(rec.startedAt).getTime()) / 1e3)
+    );
+    const impossibleForCost = rec.kwhDelivered > 50 && rec.amountGhs <= 30 && rec.kwhDelivered * 4 > rec.amountGhs * 4;
+    const isKnownBadRef = rec.reference === "STMT-ses-1797881186727";
+    if (isKnownBadRef || impossibleForCost && durSec < 120) {
+      if (rec.kwhDelivered !== 0) {
+        rec.kwhDelivered = 0;
+        rec.chargerKwh = void 0;
+        persistRecordToCloud(rec);
+        sanitizedLegacy++;
+      }
+    }
+  }
+  if (sanitizedLegacy > 0) {
+    saveToDisk();
+    console.log(`[Charging Ledger] Cleaned ${sanitizedLegacy} legacy lifetime-meter spike record(s).`);
+  }
   if (existingUsers.length > 0) {
     let added = 0;
     for (const u of existingUsers) {
@@ -1128,8 +1151,9 @@ async function initChargingLedgerStore(existingUsers = []) {
           (r) => tx.reference && r.reference === tx.reference || r.id === tx.id
         );
         if (duplicate) continue;
-        const kwh = extractTransactionKwh(tx);
+        const rawKwh = extractTransactionKwh(tx);
         const amount = Number(tx.amount || 0);
+        const kwh = tx.reference === "STMT-ses-1797881186727" || rawKwh > 50 && amount <= 30 ? 0 : rawKwh;
         const rec = {
           id: stableId,
           sessionId: tx.reference || tx.id,
@@ -1214,9 +1238,18 @@ function attachChargerReading(p) {
     if (!match || new Date(r.endedAt) > new Date(match.endedAt)) match = r;
   }
   if (!match) return false;
+  const candidateKwh = Number(((p.meterStopWh - p.meterStartWh) / 1e3).toFixed(3));
+  const durSec = Math.max(
+    10,
+    Math.round((new Date(match.endedAt).getTime() - new Date(match.startedAt).getTime()) / 1e3)
+  );
+  const maxPossibleKwh = Number((160 * durSec / 3600 * 1.25 + 0.5).toFixed(3));
+  if (p.meterStartWh === 0 && candidateKwh > maxPossibleKwh) {
+    return false;
+  }
   match.chargerMeterStartWh = Math.round(p.meterStartWh);
   match.chargerMeterStopWh = Math.round(p.meterStopWh);
-  match.chargerKwh = Number(((p.meterStopWh - p.meterStartWh) / 1e3).toFixed(3));
+  match.chargerKwh = candidateKwh;
   saveToDisk();
   persistRecordToCloud(match);
   return true;
@@ -1256,8 +1289,9 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
         (r) => r.id === `tx-${tx.reference || tx.id}` || tx.reference && r.reference === tx.reference || tx.reference && r.sessionId && tx.reference.includes(r.sessionId)
       );
       if (already) continue;
-      const kwh = extractTransactionKwh(tx);
+      const rawKwh = extractTransactionKwh(tx);
       const amt = Number(tx.amount || 0);
+      const kwh = tx.reference === "STMT-ses-1797881186727" || rawKwh > 50 && amt <= 30 ? 0 : rawKwh;
       const id = `tx-${tx.reference || tx.id}`;
       recordsMap.set(id, {
         id,
@@ -1480,19 +1514,31 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
           detail: tx.description || "Paid for EV charging"
         });
       } else if (tx.type === "PREAUTH_RELEASE" || tx.type === "REFUND") {
-        totalRefundedToWalletsGhs += amt;
-        moneyTrail.push({
-          id: tx.id,
-          timestamp: tx.timestamp,
-          driverName: name,
-          driverPhone: u.phoneNumber,
-          eventType: "REFUND_RETURNED",
-          direction: "REFUND",
-          routeLabel: "Unused Hold -> Returned to Driver Wallet",
-          amountGhs: Number(amt.toFixed(2)),
-          reference: tx.reference,
-          detail: tx.description || "Unused balance returned"
-        });
+        let netRefund = amt;
+        if (tx.type === "PREAUTH_RELEASE" && /Release of GH/i.test(tx.description || "")) {
+          const relMs = new Date(tx.timestamp).getTime();
+          const pairedSettle = (u.transactions || []).find(
+            (other) => other.type === "CHARGE_SETTLEMENT" && Math.abs(new Date(other.timestamp).getTime() - relMs) <= 5e3
+          );
+          if (pairedSettle) {
+            netRefund = Math.max(0, Number((amt - Number(pairedSettle.amount || 0)).toFixed(2)));
+          }
+        }
+        if (netRefund > 0) {
+          totalRefundedToWalletsGhs += netRefund;
+          moneyTrail.push({
+            id: tx.id,
+            timestamp: tx.timestamp,
+            driverName: name,
+            driverPhone: u.phoneNumber,
+            eventType: "REFUND_RETURNED",
+            direction: "REFUND",
+            routeLabel: "Unused Hold -> Returned to Driver Wallet",
+            amountGhs: Number(netRefund.toFixed(2)),
+            reference: tx.reference,
+            detail: tx.type === "PREAUTH_RELEASE" && /Release of GH/i.test(tx.description || "") ? `Unused hold returned: GH\u20B5 ${netRefund.toFixed(2)}` : tx.description || "Unused balance returned"
+          });
+        }
       }
     }
   }
@@ -2903,6 +2949,8 @@ var Ocpp16Engine = class {
     this.nextTransactionId = 98420;
     /** Which outlet each transaction belongs to, so Stop/Meter frames never cross over between guns. */
     this.txMeta = /* @__PURE__ */ new Map();
+    /** Last known lifetime meter reading (Wh) per station:connector, used to detect unanchored 0-start frames. */
+    this.lastKnownMeterWh = /* @__PURE__ */ new Map();
     this.nextReservationId = 501;
     this.diagnosticsStatus = "Idle";
     this.firmwareStatus = "Idle";
@@ -2915,6 +2963,9 @@ var Ocpp16Engine = class {
     this.pendingCalls = /* @__PURE__ */ new Map();
     this.ctx = ctx;
     this.startHeartbeatWatchdog(18e4);
+  }
+  getLastKnownMeterWh(chargeBoxId, connectorId) {
+    return this.lastKnownMeterWh.get(`${this.normalizeChargeBoxId(chargeBoxId)}:${connectorId}`);
   }
   seedTransactionCounter(highestSeen) {
     if (Number.isFinite(highestSeen) && highestSeen > this.nextTransactionId) {
@@ -3340,6 +3391,9 @@ var Ocpp16Engine = class {
             this.lastTransactionByConnector.set(`${chargeBoxId}:${conn ? conn.connectorId : connectorId}`, transactionId);
           }
         }
+        if (isRealHardware && meterStartWh > 0) {
+          this.lastKnownMeterWh.set(`${chargeBoxId}:${connectorId}`, Math.round(meterStartWh));
+        }
         this.txMeta.set(transactionId, { connectorId, meterStartWh, replay: false });
         if (isRealHardware) {
           rhw.lastStartTransaction = {
@@ -3403,9 +3457,22 @@ var Ocpp16Engine = class {
                     replay: false
                   });
                 }
+                if (isRealHardware && valWh > 0 && mvConnectorId) {
+                  this.lastKnownMeterWh.set(`${chargeBoxId}:${mvConnectorId}`, Math.round(valWh));
+                }
                 if (active) {
-                  if ((active.meterStartWh === void 0 || active.meterStartWh === 0) && valWh > 5e3 && active.elapsedSeconds < 25) {
+                  const connMaxKw = station?.connectors.find((c) => c.connectorId === (mvConnectorId ?? active.connectorId))?.maxPowerKw || 160;
+                  const elapsedSec = Math.max(
+                    5,
+                    active.elapsedSeconds || Math.round((Date.now() - (active.startTime || Date.now())) / 1e3)
+                  );
+                  const maxPossibleWh = Math.max(2e3, Math.round(connMaxKw * 1e3 * elapsedSec / 3600 * 1.25));
+                  if ((active.meterStartWh === void 0 || active.meterStartWh === 0) && valWh > maxPossibleWh) {
                     active.meterStartWh = Math.round(valWh);
+                    const meta = mvTransactionId !== void 0 ? this.txMeta.get(mvTransactionId) : void 0;
+                    if (meta && meta.meterStartWh === 0) {
+                      meta.meterStartWh = Math.round(valWh);
+                    }
                   }
                   const startWh = active.meterStartWh || 0;
                   const deltaWh = Math.max(0, valWh - startWh);
@@ -3480,6 +3547,9 @@ var Ocpp16Engine = class {
         const meterStopWh = payload.meterStop !== void 0 ? Number(payload.meterStop) : void 0;
         const txId = payload.transactionId !== void 0 ? Number(payload.transactionId) : void 0;
         const stopMeta = txId !== void 0 ? this.txMeta.get(txId) : void 0;
+        if (isRealHardware && meterStopWh && meterStopWh > 0 && stopMeta?.connectorId) {
+          this.lastKnownMeterWh.set(`${chargeBoxId}:${stopMeta.connectorId}`, Math.round(meterStopWh));
+        }
         const isReplayStop = Boolean(stopMeta?.replay);
         if (!isReplayStop && this.ctx.onRemoteStopSession) {
           this.ctx.onRemoteStopSession({
@@ -4580,13 +4650,28 @@ function sanitizeOcppIdTag(driverPhone, rawTag) {
 function finalizeAndSettleSession(session, reason, meterStopWh) {
   const finished = { ...session };
   const rate = finished.tariffPerKwh || 5;
+  const stationObj = STATIONS.find((st) => st.stationId === finished.stationId);
+  const connObj = stationObj?.connectors.find((c) => c.connectorId === finished.connectorId);
+  const maxPowerKw = connObj?.maxPowerKw || 160;
+  const durationSec = Math.max(
+    10,
+    finished.elapsedSeconds || Math.round((Date.now() - (finished.startTime || Date.now())) / 1e3)
+  );
+  const maxPhysicallyPossibleKwh = Number((maxPowerKw * durationSec / 3600 * 1.25 + 0.5).toFixed(3));
   if (meterStopWh !== void 0 && finished.meterStartWh !== void 0 && meterStopWh >= finished.meterStartWh) {
     const deltaKwh = Math.max(0, (meterStopWh - finished.meterStartWh) / 1e3);
-    if (deltaKwh > 0 || finished.isRealHardware) {
+    const isUnanchoredLifetimeOdometer = finished.meterStartWh === 0 && deltaKwh > maxPhysicallyPossibleKwh;
+    if (isUnanchoredLifetimeOdometer) {
+      console.warn(
+        `[OCPP Metering Guard] Ignored unanchored lifetime reading on ${finished.stationId} Outlet ${finished.connectorId}: ${deltaKwh.toFixed(2)} kWh in ${durationSec}s (physical max ${maxPhysicallyPossibleKwh.toFixed(2)} kWh). Keeping ${(finished.kwhDelivered || 0).toFixed(3)} kWh.`
+      );
+      finished.meterStartWh = meterStopWh;
+      finished.meterStopWh = meterStopWh;
+    } else if (deltaKwh > 0 || finished.isRealHardware) {
       finished.kwhDelivered = Number(deltaKwh.toFixed(3));
       finished.accruedCost = Number((finished.kwhDelivered * rate).toFixed(2));
+      finished.meterStopWh = meterStopWh;
     }
-    finished.meterStopWh = meterStopWh;
   }
   const cappedCost = !finished.isFleetSession && finished.preauthHoldAmount > 0 ? Number(Math.min(finished.accruedCost, finished.preauthHoldAmount).toFixed(2)) : Number(finished.accruedCost.toFixed(2));
   finished.accruedCost = cappedCost;
