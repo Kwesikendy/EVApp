@@ -264,8 +264,10 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
     selectedStation.connectors.find((c) => c.connectorId === selectedConnectorId) ||
     selectedStation.connectors[0];
 
+  const isConnectorReady = (status?: string) =>
+    status === 'Available' || status === 'Preparing' || status === 'Reserved';
   const availableCount = selectedStation.isOnline
-    ? selectedStation.connectors.filter((c) => c.status === 'Available').length
+    ? selectedStation.connectors.filter((c) => isConnectorReady(c.status)).length
     : 0;
   const onlineStationCount = stations.filter((s) => s.isOnline).length;
   const tariff = activeConnector?.tariffPerKwh ?? 5.0;
@@ -435,7 +437,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
               <div className="wp-maphome-picker-grid">
                 {stations.map((st, idx) => {
                   const maxKw = Math.max(...st.connectors.map((c) => c.maxPowerKw || 0), 40);
-                  const avail = st.isOnline ? st.connectors.filter((c) => c.status === 'Available').length : 0;
+                  const avail = st.isOnline ? st.connectors.filter((c) => isConnectorReady(c.status)).length : 0;
                   const img =
                     st.stationId === 'CL-KSI-002'
                       ? '/stations/station2-40kw.jpg?v=3'
@@ -521,8 +523,12 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
               {selectedStation.connectors.length > 1 ? (
                 <div className="wp-maphome-outlets">
                   {selectedStation.connectors.map((c) => {
-                    const effectiveStatus = selectedStation.isOnline ? c.status : 'Offline';
-                    const isAvailable = selectedStation.isOnline && (c.status === 'Available' || c.status === 'Reserved');
+                    const effectiveStatus = !selectedStation.isOnline
+                      ? 'Offline'
+                      : c.status === 'Preparing'
+                      ? 'Cable Connected · Ready'
+                      : c.status;
+                    const isAvailable = selectedStation.isOnline && isConnectorReady(c.status);
                     const isPicked = isAvailable && pickedConnectorId === c.connectorId;
                     return (
                       <button

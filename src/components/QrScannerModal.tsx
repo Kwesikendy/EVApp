@@ -255,9 +255,11 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
   const connectorAvailable = Boolean(
     matchedStation?.isOnline &&
       matchedConnector &&
-      (matchedConnector.status === 'Available' || matchedConnector.status === 'Reserved')
+      (matchedConnector.status === 'Available' ||
+        matchedConnector.status === 'Preparing' ||
+        matchedConnector.status === 'Reserved')
   );
-  const hasEnoughBalance = walletBalance >= 25;
+  const hasEnoughBalance = walletBalance >= 5;
 
   return (
     <div className="wp-modal-scrim" role="dialog" aria-modal="true" aria-label="Scan Charger QR Code">
@@ -485,7 +487,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
             {matchedStation.isOnline && !hasEnoughBalance && (
               <div className="wp-support-alert is-error">
                 <AlertTriangle size={15} />
-                <span>Minimum GH₵ 25.00 prepaid balance required for escrow hold. Top up your wallet first.</span>
+                <span>Minimum GH₵ 5.00 prepaid balance required to start charging. Top up your wallet first.</span>
               </div>
             )}
 

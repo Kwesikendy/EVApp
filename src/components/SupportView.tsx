@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Check,
   CheckCircle2,
   Clock,
@@ -44,6 +45,7 @@ interface SupportViewProps {
   driverName: string;
   driverEmail?: string;
   onUnreadCountChange?: (count: number) => void;
+  onBack?: () => void;
 }
 
 const SUPPORT_EMAIL = 'info@wilpowerevhub.com';
@@ -77,6 +79,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
   driverName,
   driverEmail,
   onUnreadCountChange,
+  onBack,
 }) => {
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [loading, setLoading] = useState(true);
@@ -233,6 +236,17 @@ export const SupportView: React.FC<SupportViewProps> = ({
     <section className="wp-page">
       <div className="wp-page-header">
         <div>
+          {onBack && (
+            <button
+              type="button"
+              className="wp-maphome-back-btn"
+              style={{ marginBottom: 12 }}
+              onClick={onBack}
+            >
+              <ArrowLeft size={15} />
+              <span>Back to App</span>
+            </button>
+          )}
           <span className="wp-kicker">WILPOWER DRIVER CARE · {LEGAL_ENTITY_NAME}</span>
           <h1>Help & Support.</h1>
           <p>
