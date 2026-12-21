@@ -398,6 +398,72 @@ const FLEET_ACCOUNT: FleetAccount = {
 const ACTIVE_SESSIONS = new Map<string, ActiveTelemetrySession>();
 let ACTIVE_SESSION: ActiveTelemetrySession | null = null;
 
+// Real-time Server-Sent Events (SSE) clients for instant sub-second UI updates
+const SSE_CLIENTS = new Set<{ res: express.Response }>();
+let lastSseBroadcastMs = 0;
+let pendingSseTimer: ReturnType<typeof setTimeout> | null = null;
+
+function broadcastLiveUpdate(reason = 'update'): void {
+  if (SSE_CLIENTS.size === 0) return;
+  const now = Date.now();
+  const sendNow = () => {
+    lastSseBroadcastMs = Date.now();
+    const frame = `event: update\ndata: ${JSON.stringify({ reason, ts: lastSseBroadcastMs })}\n\n`;
+    for (const client of Array.from(SSE_CLIENTS)) {
+      try {
+        client.res.write(frame);
+      } catch {
+        SSE_CLIENTS.delete(client);
+      }
+    }
+  };
+  // Coalesce bursts within 250ms so every hardware change appears in <0.25s without flooding mobile browsers
+  if (now - lastSseBroadcastMs >= 250) {
+    if (pendingSseTimer) {
+      clearTimeout(pendingSseTimer);
+      pendingSseTimer = null;
+    }
+    sendNow();
+  } else if (!pendingSseTimer) {
+    pendingSseTimer = setTimeout(() => {
+      pendingSseTimer = null;
+      sendNow();
+    }, 250);
+  }
+}
+
+function computeSessionEtaMinutes(session: ActiveTelemetrySession): number {
+  const powerKw = Number(session.currentPowerKw || 0);
+  if (powerKw <= 0.5) return 0;
+
+  // Explicit kWh target
+  if (session.targetKwh && session.targetKwh > 0) {
+    const remKwh = Math.max(0, session.targetKwh - (session.kwhDelivered || 0));
+    return remKwh <= 0.05 ? 1 : Math.max(1, Math.round((remKwh / powerKw) * 60));
+  }
+
+  // Pay-as-you-go: estimate using whichever arrives first — battery target (85% or 100%) OR wallet balance limit
+  const rate = session.tariffPerKwh || 5.0;
+  const profile = session.driverPhone ? getUserProfile(session.driverPhone) : undefined;
+  const batteryKwh = Number(profile?.registeredVehicles?.[0]?.batteryCapacityKwh || 65);
+
+  let batteryRemKwh = Infinity;
+  if (session.currentSocPercent > 0) {
+    const targetSoc = session.currentSocPercent >= 85 ? 100 : Math.max(85, session.targetSocPercent || 85);
+    batteryRemKwh = Math.max(0, ((targetSoc - session.currentSocPercent) / 100) * batteryKwh);
+  }
+
+  let walletRemKwh = Infinity;
+  if (!session.isFleetSession && session.preauthHoldAmount > 0) {
+    const remGhs = Math.max(0, session.preauthHoldAmount - (session.accruedCost || 0));
+    walletRemKwh = remGhs / rate;
+  }
+
+  const remKwh = Math.min(batteryRemKwh, walletRemKwh);
+  if (!Number.isFinite(remKwh)) return 0;
+  return remKwh <= 0.05 ? 1 : Math.max(1, Math.round((remKwh / powerKw) * 60));
+}
+
 function sessionMapKey(stationId: string, connectorId: number): string {
   return `${stationId}:${connectorId}`;
 }
@@ -555,6 +621,7 @@ function finalizeAndSettleSession(
   });
 
   deleteActiveSession(session);
+  broadcastLiveUpdate('session_settled');
   return { session: finished, actualCost: cappedCost, refundedAmount };
 }
 
@@ -824,8 +891,10 @@ const ocpp16Engine = new Ocpp16Engine({
   },
   onMeterValuesUpdate: (session) => {
     REAL_METER_ANCHORS.set(session.sessionId, { kwh: session.kwhDelivered, atMs: Date.now() });
+    session.remainingMinutes = computeSessionEtaMinutes(session);
     persistActiveSession(session, Array.from(ACTIVE_SESSIONS.values()), false);
     checkAndTriggerTargetAutoStop(session);
+    broadcastLiveUpdate('meter_values');
   },
   getLogs: () => OCPP_LOGS,
   pushLog: (chargeBoxId, direction, action, payload, messageTypeId = 2, uniqueId) => {
@@ -861,6 +930,9 @@ const ocpp16Engine = new Ocpp16Engine({
       },
       urgent
     );
+    if (action !== 'Heartbeat') {
+      broadcastLiveUpdate(`ocpp_${action}`);
+    }
     return msg;
   },
   onSocketLifecycleEvent: (ev) => {
@@ -898,6 +970,7 @@ const ocpp16Engine = new Ocpp16Engine({
     console.log(
       `[OCPP Socket] ${ev.type} ${ev.chargeBoxId} (${ev.remoteAddress}) reason=${ev.reason || 'n/a'} dur=${ev.durationSeconds ?? 0}s active=${ev.hadActiveSessions ?? 0}`
     );
+    broadcastLiveUpdate(ev.type.toLowerCase());
   },
   onRemoteStartSession: ({ station, connectorId, idTag, transactionId }) => {
     const connector =
@@ -1058,17 +1131,8 @@ setInterval(() => {
       }
     }
 
-    // Estimate remaining minutes based on chosen target kWh (or target SoC)
-    if (session.targetKwh && session.currentPowerKw > 0) {
-      const remKwh = Math.max(0, session.targetKwh - session.kwhDelivered);
-      session.remainingMinutes = Math.max(1, Math.round((remKwh / session.currentPowerKw) * 60));
-    } else if (session.currentPowerKw > 0) {
-      const remainingSoc = Math.max(0, session.targetSocPercent - session.currentSocPercent);
-      const remainingKwh = (remainingSoc / 100) * 75;
-      session.remainingMinutes = Math.max(1, Math.round((remainingKwh / session.currentPowerKw) * 60));
-    } else {
-      session.remainingMinutes = 0;
-    }
+    // Estimate remaining minutes accurately (car battery target OR wallet balance limit)
+    session.remainingMinutes = computeSessionEtaMinutes(session);
 
     const driverWallet = session.driverPhone
       ? getUserWallet(session.driverPhone)
@@ -1429,6 +1493,7 @@ app.post('/api/admin/sessions/force-stop', requireAdmin, async (req, res) => {
   }
 
   const settled = finalizeAndSettleSession(target, 'Remote');
+  broadcastLiveUpdate('session_started');
   res.json({
     success: true,
     deliveredViaWebSocket,
@@ -1703,8 +1768,36 @@ app.post('/api/admin/ocpp/command', requireAdmin, async (req, res) => {
   }
 });
 
-// Stations list (Supports geospatial proximity simulation)
+// Real-time Server-Sent Events stream for instant status/session/wallet refreshes
+app.get('/api/live/stream', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const client = { res };
+  SSE_CLIENTS.add(client);
+  res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, ts: Date.now() })}\n\n`);
+
+  const keepAlive = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(keepAlive);
+      SSE_CLIENTS.delete(client);
+    }
+  }, 15000);
+
+  req.on('close', () => {
+    clearInterval(keepAlive);
+    SSE_CLIENTS.delete(client);
+  });
+});
+
+// Stations list (Supports geospatial proximity + per-connector ownership & ETA without leaking PII)
 app.get('/api/stations', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const { lat, lng, type } = req.query;
   let results = [...STATIONS];
 
@@ -1738,6 +1831,15 @@ app.get('/api/stations', (req, res) => {
     results.sort((a, b) => (a.distanceKm || 0) - (b.distanceKm || 0));
   }
 
+  const rawCallerPhone =
+    typeof req.query.phoneNumber === 'string'
+      ? req.query.phoneNumber.trim()
+      : typeof req.query.phone === 'string'
+        ? req.query.phone.trim()
+        : '';
+  const callerNorm = rawCallerPhone ? normalizeGhanaPhoneNumber(rawCallerPhone) : '';
+  const isAdminCaller = Boolean(readAdminSession(req));
+
   const normalizeStationAvailability = (st: (typeof STATIONS)[number]) => {
     const hasActiveOnStation = Array.from(ACTIVE_SESSIONS.values()).some(
       (ses) => ses.stationId === st.stationId
@@ -1747,7 +1849,20 @@ app.get('/api/stations', (req, res) => {
         ...st,
         connectors: st.connectors.map((c) => {
           const ses = ACTIVE_SESSIONS.get(sessionMapKey(st.stationId, c.connectorId));
-          return ses ? { ...c, status: 'Charging' as const } : c;
+          if (!ses) return c;
+          const ownerNorm = ses.driverPhone ? normalizeGhanaPhoneNumber(ses.driverPhone) : '';
+          const isOwner = isAdminCaller || Boolean(callerNorm && ownerNorm && callerNorm === ownerNorm);
+          const etaMins = ses.remainingMinutes || computeSessionEtaMinutes(ses) || null;
+          return {
+            ...c,
+            status: 'Charging' as const,
+            currentPowerKw: ses.currentPowerKw || c.currentPowerKw || 0,
+            activeInfo: {
+              isOwner,
+              estimatedMinutesRemaining: etaMins,
+              currentSocPercent: Math.round(ses.currentSocPercent || 0),
+            },
+          };
         }),
       };
     }
@@ -1908,6 +2023,7 @@ app.delete('/api/stations/:id', requireAdminRole('network_operator'), (req, res)
 
 // Get Wallet (Returns driver-specific persistent wallet)
 app.get('/api/wallet', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const phone = (req.query.phoneNumber as string) || (req.query.phone as string);
   const wallet = getUserWallet(phone);
   res.json(wallet);
@@ -2088,6 +2204,7 @@ app.get('/api/fleet', (_req, res) => {
 
 // Active Session (scoped to requesting driver when phoneNumber is provided, plus all active sessions)
 app.get('/api/session/active', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const phone =
     typeof req.query.phoneNumber === 'string'
       ? req.query.phoneNumber.trim()
@@ -2558,6 +2675,9 @@ app.post(['/api/ocpp/remote-stop', '/api/charge/stop'], async (req, res) => {
   const reqConnectorId = req.body?.connectorId !== undefined ? Number(req.body.connectorId) : undefined;
   const reqPhone = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber.trim() : '';
 
+  const isAdminCaller = Boolean(readAdminSession(req));
+  const callerNorm = reqPhone ? normalizeGhanaPhoneNumber(reqPhone) : '';
+
   const activeMatch = findActiveSession({
     sessionId: reqSessionId || undefined,
     stationId: reqStationId || undefined,
@@ -2565,8 +2685,25 @@ app.post(['/api/ocpp/remote-stop', '/api/charge/stop'], async (req, res) => {
     phoneNumber: reqPhone || undefined,
   });
 
-  // Allow stopping a physical charger gun even if ACTIVE_SESSIONS didn't create it (e.g. local start or server restart)
+  // Strict authorization: ONLY the driver who started this charging session or an admin may stop it
+  if (activeMatch && !isAdminCaller) {
+    const ownerNorm = activeMatch.driverPhone ? normalizeGhanaPhoneNumber(activeMatch.driverPhone) : '';
+    if (!ownerNorm || !callerNorm || ownerNorm !== callerNorm) {
+      res.status(403).json({
+        error: 'Only the driver who started this charging session or an administrator can stop it.',
+      });
+      return;
+    }
+  }
+
+  // Only admins may force-stop an untracked physical charger gun when no driver session matches
   if (!activeMatch) {
+    if (!isAdminCaller) {
+      res.status(403).json({
+        error: 'Only the driver who started this charging session or an administrator can stop it.',
+      });
+      return;
+    }
     if (reqStationId) {
       const targetStation = STATIONS.find(
         (st) => st.stationId === reqStationId || st.id === reqStationId || st.pileNumber === reqStationId

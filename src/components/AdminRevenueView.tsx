@@ -182,8 +182,24 @@ export const AdminRevenueView: React.FC = () => {
 
   useEffect(() => {
     void fetchRevenue(period);
-    const id = window.setInterval(() => void fetchRevenue(period), 10_000);
-    return () => window.clearInterval(id);
+    const id = window.setInterval(() => void fetchRevenue(period), 4_000);
+    let es: EventSource | null = null;
+    let t: number | null = null;
+    try {
+      es = new EventSource('/api/live/stream');
+      es.addEventListener('update', () => {
+        if (t !== null) return;
+        t = window.setTimeout(() => {
+          t = null;
+          void fetchRevenue(period);
+        }, 250);
+      });
+    } catch {}
+    return () => {
+      window.clearInterval(id);
+      if (t !== null) window.clearTimeout(t);
+      if (es) es.close();
+    };
   }, [period, fetchRevenue]);
 
   const handleForceStop = async (ses: ActiveEscrowSession) => {

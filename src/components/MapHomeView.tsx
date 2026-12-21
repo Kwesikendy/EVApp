@@ -25,6 +25,11 @@ interface Connector {
   currentPowerKw?: number;
   status: string;
   tariffPerKwh: number;
+  activeInfo?: {
+    isOwner: boolean;
+    estimatedMinutesRemaining: number | null;
+    currentSocPercent: number;
+  };
 }
 
 interface Station {
@@ -553,10 +558,16 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                 <div className="wp-maphome-outlets">
                   {selectedStation.connectors.map((c) => {
                     const isBusy = selectedStation.isOnline && isConnectorBusy(c.status);
+                    const etaMin = c.activeInfo?.estimatedMinutesRemaining;
+                    const etaLabel = etaMin && etaMin > 0
+                      ? etaMin < 60
+                        ? `In Use · ~${etaMin} min left`
+                        : `In Use · ~${Math.floor(etaMin / 60)}h ${etaMin % 60}m left`
+                      : 'In Use';
                     const effectiveStatus = !selectedStation.isOnline
                       ? 'Offline'
                       : isBusy
-                        ? 'In Use'
+                        ? etaLabel
                         : c.status === 'Preparing'
                           ? 'Cable Connected · Ready'
                           : c.status;
@@ -587,7 +598,9 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                     {!selectedStation.isOnline
                       ? 'Offline · Unavailable'
                       : isConnectorBusy(activeConnector?.status)
-                        ? 'Currently In Use'
+                        ? activeConnector?.activeInfo?.estimatedMinutesRemaining
+                          ? `In Use · ~${activeConnector.activeInfo.estimatedMinutesRemaining} min left`
+                          : 'Currently In Use'
                         : activeConnector?.status === 'Preparing'
                           ? 'Cable Connected · Ready'
                           : activeConnector?.status ?? 'Available'}

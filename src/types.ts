@@ -73,6 +73,11 @@ export interface Connector {
   reservedByIdTag?: string;
   reservationId?: number;
   reservationExpiryDate?: string;
+  activeInfo?: {
+    isOwner: boolean;
+    estimatedMinutesRemaining: number | null;
+    currentSocPercent: number;
+  };
 }
 
 export interface ChargingStation {

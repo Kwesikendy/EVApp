@@ -82,6 +82,11 @@ interface Connector {
   reservedByIdTag?: string;
   reservationId?: number;
   reservationExpiryDate?: string;
+  activeInfo?: {
+    isOwner: boolean;
+    estimatedMinutesRemaining: number | null;
+    currentSocPercent: number;
+  };
 }
 
 interface Station {
@@ -260,6 +265,14 @@ const defaultWallet: WalletState = {
 
 function formatGhs(amount: number): string {
   return `GH₵ ${Number(amount || 0).toFixed(2)}`;
+}
+
+function formatEta(minutes?: number | null): string {
+  if (!minutes || minutes <= 0) return 'Calculating...';
+  if (minutes < 60) return `~${minutes} min left`;
+  const hrs = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  return mins > 0 ? `~${hrs}h ${mins}m left` : `~${hrs}h left`;
 }
 
 function formatDuration(seconds: number): string {
@@ -520,9 +533,9 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
   async function refreshPlatform(phoneNumber = driver?.phoneNumber || '') {
     try {
       const [stationRes, walletRes, sessionRes] = await Promise.all([
-        fetch('/api/stations'),
-        fetch(`/api/wallet?phoneNumber=${encodeURIComponent(phoneNumber)}`),
-        fetch(`/api/session/active?phoneNumber=${encodeURIComponent(phoneNumber)}`),
+        fetch(`/api/stations?phoneNumber=${encodeURIComponent(phoneNumber)}`, { cache: 'no-store' }),
+        fetch(`/api/wallet?phoneNumber=${encodeURIComponent(phoneNumber)}`, { cache: 'no-store' }),
+        fetch(`/api/session/active?phoneNumber=${encodeURIComponent(phoneNumber)}`, { cache: 'no-store' }),
       ]);
 
       if (stationRes.ok) {
@@ -568,8 +581,27 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
   useEffect(() => {
     refreshPlatform();
-    const interval = window.setInterval(() => refreshPlatform(), 2000);
-    return () => window.clearInterval(interval);
+    const interval = window.setInterval(() => refreshPlatform(), 3000);
+    let es: EventSource | null = null;
+    let sseDebounce: number | null = null;
+    try {
+      const phone = driver?.phoneNumber || '';
+      es = new EventSource(`/api/live/stream?phoneNumber=${encodeURIComponent(phone)}`);
+      es.addEventListener('update', () => {
+        if (sseDebounce !== null) return;
+        sseDebounce = window.setTimeout(() => {
+          sseDebounce = null;
+          void refreshPlatform(phone);
+        }, 120);
+      });
+    } catch {
+      // Fallback to 3s polling if EventSource is unavailable
+    }
+    return () => {
+      window.clearInterval(interval);
+      if (sseDebounce !== null) window.clearTimeout(sseDebounce);
+      if (es) es.close();
+    };
   }, [driver?.phoneNumber]);
 
   // Smooth 1-second live progress tick between server polls so kWh, GH₵ cost, and % glide 1% -> 2% -> 3%
@@ -2096,6 +2128,10 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                         <strong>{formatGhs(activeSession.tariffPerKwh || 5.0)} / kWh</strong>
                       </div>
                       <div className="wp-detail-row">
+                        <span>Est. time left</span>
+                        <strong>{formatEta(activeSession.remainingMinutes)}</strong>
+                      </div>
+                      <div className="wp-detail-row">
                         <span>Time elapsed</span>
                         <strong>{formatDuration(activeSession.elapsedSeconds)}</strong>
                       </div>
@@ -2180,23 +2216,33 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                               const gunLabel = c.label || `Outlet ${c.connectorId}`;
 
                               if (isCharging) {
+                                const canStopThisOutlet = Boolean(c.activeInfo?.isOwner);
+                                const etaText = c.activeInfo?.estimatedMinutesRemaining
+                                  ? formatEta(c.activeInfo.estimatedMinutesRemaining)
+                                  : 'Charging in progress';
                                 return (
                                   <div key={c.connectorId} className="wp-charge-inuse-row">
                                     <div className="wp-charge-inuse-badge">
                                       <span className="wp-inuse-dot" />
                                       <strong>{gunLabel} · In Use</strong>
-                                      <span>{st.isOnline ? 'Currently charging' : 'Reconnecting · Tap Stop to end'}</span>
+                                      <span>
+                                        {canStopThisOutlet && !st.isOnline
+                                          ? 'Reconnecting · Tap Stop to end'
+                                          : etaText}
+                                      </span>
                                     </div>
-                                    <button
-                                      type="button"
-                                      className="wp-danger-button wp-charge-stop-mini"
-                                      disabled={stopBusy}
-                                      onClick={() => stopCharging(st.stationId, c.connectorId)}
-                                      title="Stop session on this outlet"
-                                    >
-                                      <Square size={13} />
-                                      <span>{stopBusy ? 'Stopping...' : 'Stop'}</span>
-                                    </button>
+                                    {canStopThisOutlet && (
+                                      <button
+                                        type="button"
+                                        className="wp-danger-button wp-charge-stop-mini"
+                                        disabled={stopBusy}
+                                        onClick={() => stopCharging(st.stationId, c.connectorId)}
+                                        title="Stop your charging session"
+                                      >
+                                        <Square size={13} />
+                                        <span>{stopBusy ? 'Stopping...' : 'Stop'}</span>
+                                      </button>
+                                    )}
                                   </div>
                                 );
                               }

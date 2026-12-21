@@ -246,8 +246,17 @@ export function WilpowerAdmin() {
   useEffect(() => {
     if (!admin) return;
     refreshOperations();
-    const timer = window.setInterval(refreshOperations, 5000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(refreshOperations, 3000);
+    let es: EventSource | null = null;
+    let t: number | null = null;
+    try {
+      es = new EventSource('/api/live/stream');
+      es.addEventListener('update', () => {
+        if (t !== null) return;
+        t = window.setTimeout(() => { t = null; void refreshOperations(); }, 200);
+      });
+    } catch {}
+    return () => { window.clearInterval(timer); if (t !== null) window.clearTimeout(t); if (es) es.close(); };
   }, [admin?.id]);
 
   async function handleLogin(e: React.FormEvent) {

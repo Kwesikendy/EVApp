@@ -1,5 +1,5 @@
-// Wilpower cache v29 - comprehensive anti-AI-slop cleanup across driver app, auth, wallet, support, and navigation.
-const CACHE_NAME = 'wilpower-pwa-v29';
+// Wilpower cache v30 - owner/admin-only Stop Charging enforcement, live ETA for active & waiting drivers, real-time SSE push updates.
+const CACHE_NAME = 'wilpower-pwa-v30';
 
 const STATIC_ASSETS = [
   '/',
