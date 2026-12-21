@@ -1398,7 +1398,7 @@ export function WilpowerAdmin() {
               <div className="wa-page-heading">
                 <div>
                   <h1>Active Charging Sessions.</h1>
-                  <p>Real-time Ghana Cedi pre-authorization holds, kWh metering, and idle fee enforcement.</p>
+                  <p>Live charging sessions and Ghana Cedi billing.</p>
                 </div>
               </div>
 
@@ -1406,7 +1406,7 @@ export function WilpowerAdmin() {
                 <div>
                   <h3>{overview?.sessions.active ? '1 session active on network' : 'No active vehicle sessions'}</h3>
                   <p>
-                    Pre-authorization holds of GH₵ 25.00 are locked before RemoteStartTransaction and reconciled immediately when StopTransaction is received.
+                    Drivers charge pay-as-you-go from their wallet balance and are billed only for the energy used when charging stops.
                   </p>
                 </div>
                 <div className="wa-session-figure">

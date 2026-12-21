@@ -247,10 +247,9 @@ export const SupportView: React.FC<SupportViewProps> = ({
               <span>Back to App</span>
             </button>
           )}
-          <span className="wp-kicker">WILPOWER DRIVER CARE · {LEGAL_ENTITY_NAME}</span>
-          <h1>Help & Support.</h1>
+          <h1>Help & Support</h1>
           <p>
-            Reach our operations team directly by email or submit a support ticket and receive replies right inside the app.
+            Call, WhatsApp, email, or send a message below.
           </p>
         </div>
         <div className="wp-page-header-side">
@@ -268,11 +267,11 @@ export const SupportView: React.FC<SupportViewProps> = ({
             <Phone size={18} />
           </div>
           <div className="wp-support-contact-body">
-            <span className="wp-kicker">WHATSAPP & CALL HOTLINE</span>
+            <small style={{ fontWeight: 700, opacity: 0.75 }}>WhatsApp & Call</small>
             <a href={`tel:${SUPPORT_PHONE_INTL}`} className="wp-support-link">
               {SUPPORT_PHONE_LOCAL}
             </a>
-            <small>Direct driver helpline for urgent charging or payment assistance.</small>
+            <small>For charging or payment help.</small>
             <div className="wp-support-hotline-actions">
               <a
                 href={SUPPORT_WHATSAPP_URL}
@@ -305,7 +304,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
             <Mail size={18} />
           </div>
           <div className="wp-support-contact-body">
-            <span className="wp-kicker">COMPANY EMAIL</span>
+            <small style={{ fontWeight: 700, opacity: 0.75 }}>Email</small>
             <a href={`mailto:${SUPPORT_EMAIL}?subject=Wilpower%20EV%20Support%20Request`} className="wp-support-link">
               {SUPPORT_EMAIL}
             </a>
@@ -327,8 +326,8 @@ export const SupportView: React.FC<SupportViewProps> = ({
             <MapPin size={18} />
           </div>
           <div className="wp-support-contact-body">
-            <span className="wp-kicker">STATION OPERATIONS HUB</span>
-            <strong>Greenwood Event Center, Kumasi</strong>
+            <small style={{ fontWeight: 700, opacity: 0.75 }}>Location</small>
+            <strong>Wilpower Charging Hub, Kumasi</strong>
             <small>{LEGAL_STATION_HQ}</small>
           </div>
         </div>
@@ -342,8 +341,8 @@ export const SupportView: React.FC<SupportViewProps> = ({
             <div className="wp-support-panel-title">
               <LifeBuoy size={18} />
               <div>
-                <h2>Send a Support Ticket</h2>
-                <p>Messages go straight to the Wilpower Operations Admin console.</p>
+                <h2>Send a message</h2>
+                <p>We will reply right here in the app.</p>
               </div>
             </div>
           </div>

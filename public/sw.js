@@ -1,5 +1,5 @@
-// Wilpower cache v28 - instant Pay-As-You-Go charging with live wallet countdown + 024xxxxxx signup placeholder.
-const CACHE_NAME = 'wilpower-pwa-v28';
+// Wilpower cache v29 - comprehensive anti-AI-slop cleanup across driver app, auth, wallet, support, and navigation.
+const CACHE_NAME = 'wilpower-pwa-v29';
 
 const STATIC_ASSETS = [
   '/',

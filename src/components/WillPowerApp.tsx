@@ -519,12 +519,10 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
   async function refreshPlatform(phoneNumber = driver?.phoneNumber || '') {
     try {
-      const [stationRes, walletRes, sessionRes, ocppRes, ocppStatusRes] = await Promise.all([
+      const [stationRes, walletRes, sessionRes] = await Promise.all([
         fetch('/api/stations'),
         fetch(`/api/wallet?phoneNumber=${encodeURIComponent(phoneNumber)}`),
         fetch(`/api/session/active?phoneNumber=${encodeURIComponent(phoneNumber)}`),
-        fetch('/api/ocpp/logs'),
-        fetch('/api/ocpp/status'),
       ]);
 
       if (stationRes.ok) {
@@ -561,17 +559,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
           }
         }
       }
-      if (ocppRes.ok) {
-        const nextLogs = await ocppRes.json();
-        if (Array.isArray(nextLogs)) setOcppLogs(nextLogs.slice(0, 15));
-      }
-      if (ocppStatusRes.ok) {
-        const nextStatus = await ocppStatusRes.json();
-        setOcppStatus(nextStatus);
-        if (Array.isArray(nextStatus?.recentFrames) && nextStatus.recentFrames.length > 0) {
-          setOcppLogs(nextStatus.recentFrames.slice(0, 15));
-        }
-      }
+
       setBackendOnline(true);
     } catch {
       setBackendOnline(false);
@@ -630,7 +618,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
           return;
         }
         if (data.wallet) setWallet(data.wallet);
-        notify(`Wallet credited with ${formatGhs(Number(data.amount || 0))}. Ref ${data.reference}.`);
+        notify(`${formatGhs(Number(data.amount || 0))} added to your wallet.`);
       })
       .catch(() => {
         if (!cancelled) notify('Could not reach the server to verify your payment.');
@@ -950,7 +938,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
         registeredVehicles: data.user?.registeredVehicles || [],
       });
       await refreshPlatform(normalized);
-      notify('Wilpower driver cockpit unlocked.');
+      notify('Signed in.');
     } catch {
       setAuthError('Verification failed. Please check your connection and try again.');
     } finally {
@@ -1184,10 +1172,10 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       const data = await res.json();
       if (res.ok) {
         await refreshPlatform();
-        notify(`OCPP 1.6J UnlockConnector.conf: ${data.status || 'Unlocked'} (Outlet ${connectorId === 1 ? 'A' : 'B'}).`);
+        notify(`Cable unlocked on Outlet ${connectorId === 1 ? 'A' : 'B'}.`);
       }
     } catch {
-      notify('Could not send UnlockConnector command.');
+      notify('Could not unlock cable. Please try again.');
     }
   }
 
@@ -1353,10 +1341,9 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
             <img src={LOGO_REVERSE} alt="Wilpower" />
           </div>
           <div className="wp-auth-aside-copy">
-            <span className="wp-kicker">GHANA ELECTRIC MOBILITY NETWORK</span>
-            <h1>Clean power for every corridor.</h1>
+            <h1>Fast EV charging in Kumasi.</h1>
             <p>
-              Locate fast EV chargers, top up your Ghana Cedi wallet, and track your live charging session in one calm place.
+              Find an open charger, top up your wallet, and pay only for the energy you use.
             </p>
           </div>
           <div className="wp-auth-aside-foot">
@@ -1373,7 +1360,6 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
               </div>
 
               <div className="wp-auth-heading">
-                <span className="wp-kicker">DRIVER ACCESS</span>
                 <h2>{authMode === 'signin' ? 'Sign in to Wilpower' : 'Create your driver pass'}</h2>
                 <p>Use your Ghana mobile number to receive a six-digit SMS verification code.</p>
               </div>
@@ -1478,7 +1464,6 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
               </div>
 
               <div className="wp-auth-heading">
-                <span className="wp-kicker">SMS VERIFICATION</span>
                 <h2>Enter 6-digit code</h2>
                 <p>Sent via SMS to <strong>{normalizePhone(phoneInput)}</strong></p>
               </div>
@@ -1572,7 +1557,6 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
           </button>
         </div>
 
-        <span className="wp-side-label">DRIVER COCKPIT</span>
         <nav className="wp-nav">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -1597,8 +1581,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
         <div className="wp-sidebar-bottom">
           <div className="wp-side-message">
-            <span className="wp-kicker">WILPOWER KUMASI</span>
-            <p>Fast EV charging at Opoku Bandoh Plaza, Kumasi.</p>
+            <p>Wilpower Kumasi · Opoku Bandoh Plaza</p>
           </div>
 
           <div className="wp-user-card">
@@ -1830,7 +1813,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   <small>
                     {activeSession
                       ? `${activeSession.connectorLabel || 'Outlet A'} · ${(activeSession.kwhDelivered || 0).toFixed(2)} kWh · ${formatGhs(activeSession.accruedCost || 0)}`
-                      : `${formatGhs(25)} escrow pre-authorization before unlock`}
+                      : 'Pay-as-you-go · GH₵ 5.00/kWh'}
                   </small>
                 </button>
               </div>
@@ -1839,16 +1822,16 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 <div className="wp-balance-card">
                   <div className="wp-balance-top">
                     <div>
-                      <span className="wp-kicker">GHANA CEDI WALLET</span>
+                      <small style={{ opacity: 0.7 }}>Wallet Balance</small>
                       <h3>{formatGhs(liveWalletBalance)}</h3>
                     </div>
                     <CreditCard size={20} />
                   </div>
                   <p>
-                    Pre-authorized deposits are held safely during charging and reconciled immediately when the connector locks back into the pedestal.
+                    Top up with Mobile Money or Card and pay only for the energy you use.
                   </p>
                   <button type="button" onClick={() => setView('wallet')}>
-                    <span>Open wallet ledger</span>
+                    <span>Open wallet</span>
                     <ChevronRight size={15} />
                   </button>
                 </div>
@@ -1856,18 +1839,14 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 <div className="wp-next-card">
                   <div className="wp-card-heading">
                     <div>
-                      <span className="wp-kicker">REGISTERED VEHICLE</span>
-                      <h3>{driver?.vehiclePlate || 'No plate'}</h3>
+                      <small style={{ opacity: 0.7 }}>Your Vehicle</small>
+                      <h3>{driver?.vehiclePlate || 'No plate added'}</h3>
                     </div>
                     <ShieldCheck size={20} />
                   </div>
                   <div className="wp-vehicle-meta">
-                    <span>Account</span>
-                    <strong>{(driver?.accountType || 'personal').toUpperCase()}</strong>
-                  </div>
-                  <div className="wp-vehicle-meta">
-                    <span>Idle grace policy</span>
-                    <strong>5 min free · {formatGhs(0.5)}/min cap {formatGhs(10)}</strong>
+                    <span>Rate</span>
+                    <strong>{formatGhs(5.0)} / kWh</strong>
                   </div>
                   <div className="wp-vehicle-line">
                     <span className="wp-status-dot wp-status-dot-green" />
@@ -2270,7 +2249,10 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
               {/* Driver Charging History & Total kWh Summary */}
               {(() => {
                 const chargingHistory = (wallet.transactions || []).filter(
-                  (tx) => tx.type === 'CHARGE_SETTLEMENT'
+                  (tx) =>
+                    tx.type === 'CHARGE_SETTLEMENT' &&
+                    !/^STMT-rejected-/i.test(tx.reference || '') &&
+                    (Number(tx.amount || 0) > 0 || getTxKwh(tx) > 0)
                 );
                 const totalKwh = chargingHistory.reduce((sum, tx) => sum + getTxKwh(tx), 0);
                 const totalSpent = chargingHistory.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
@@ -2278,7 +2260,6 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   <div className="wp-history-section">
                     <div className="wp-history-head">
                       <div>
-                        <span className="wp-kicker">DRIVER ENERGY LEDGER</span>
                         <h2>Charging History</h2>
                       </div>
                       <div className="wp-history-kpis">
@@ -2313,16 +2294,16 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                                 <Plug size={15} />
                               </div>
                               <div className="wp-history-info">
-                                <strong>{tx.stationName || 'Wilpower Station 1'}</strong>
+                                <strong>
+                                  {/Station 2/i.test(tx.stationName || '') ? 'Wilpower Station 2' : 'Wilpower Station 1'}
+                                </strong>
                                 <span>
                                   {new Date(tx.timestamp).toLocaleString(undefined, {
                                     month: 'short',
                                     day: 'numeric',
-                                    year: 'numeric',
-                                    hour: '2-digit',
+                                    hour: 'numeric',
                                     minute: '2-digit',
-                                  })}{' '}
-                                  · {tx.reference}
+                                  })}
                                 </span>
                               </div>
                               <div className="wp-history-metrics">
@@ -2345,9 +2326,8 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
             <section className="wp-page">
               <div className="wp-page-header">
                 <div>
-                  <span className="wp-kicker">GHANA MOBILE MONEY ESCROW</span>
-                  <h1>Wallet & settlements.</h1>
-                  <p>Instant Ghana Cedi top-ups with MTN MoMo, Telecel Cash, and Mastercard.</p>
+                  <h1>Wallet</h1>
+                  <p>Top up with MTN MoMo, Telecel Cash, or Card.</p>
                 </div>
                 <div className="wp-page-header-side">
                   <button type="button" className="wp-primary-button" onClick={() => setTopupOpen(true)}>
@@ -2361,7 +2341,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 <div className="wp-credit-card">
                   <div className="wp-credit-heading">
                     <div>
-                      <span className="wp-kicker">AVAILABLE BALANCE</span>
+                      <small style={{ opacity: 0.72 }}>Balance</small>
                       <h2>{formatGhs(liveWalletBalance)}</h2>
                     </div>
                     <Wallet size={22} />
@@ -2374,36 +2354,57 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   </div>
 
                   <div className="wp-credit-footer">
-                    <span>Escrow hold: {formatGhs(wallet.heldBalance)}</span>
+                    <span>{activeSession ? `Charging now · ${formatGhs(activeSession.accruedCost)} spent` : 'Pay-as-you-go'}</span>
                     <span>{driver?.displayName || 'Wilpower Driver'}</span>
                   </div>
                 </div>
 
                 <div className="wp-ledger">
-                  {wallet.transactions.length === 0 ? (
-                    <div className="wp-empty">
-                      <p>No wallet transactions recorded yet.</p>
-                    </div>
-                  ) : (
-                    wallet.transactions.slice(0, 8).map((tx) => {
+                  {(() => {
+                    const driverVisibleTx = (wallet.transactions || []).filter(
+                      (tx) =>
+                        (tx.type === 'TOPUP' || tx.type === 'CHARGE_SETTLEMENT' || tx.type === 'REFUND') &&
+                        Number(tx.amount || 0) > 0 &&
+                        !/^STMT-rejected-/i.test(tx.reference || '')
+                    );
+                    if (driverVisibleTx.length === 0) {
+                      return (
+                        <div className="wp-empty">
+                          <p>No wallet activity yet.</p>
+                        </div>
+                      );
+                    }
+                    return driverVisibleTx.slice(0, 10).map((tx) => {
                       const isCredit = tx.type === 'TOPUP' || tx.type === 'REFUND';
+                      const label =
+                        tx.type === 'TOPUP'
+                          ? 'Wallet Top-Up'
+                          : tx.type === 'REFUND'
+                            ? 'Refund'
+                            : `EV Charging${getTxKwh(tx) > 0 ? ` (${getTxKwh(tx).toFixed(2)} kWh)` : ''}`;
                       return (
                         <div className="wp-ledger-row" key={tx.id}>
                           <div className={`wp-ledger-icon ${isCredit ? 'is-credit' : ''}`}>
                             <ArrowUpRight size={15} />
                           </div>
                           <div className="wp-ledger-copy">
-                            <strong>{tx.description}</strong>
-                            <span>{tx.reference} · {new Date(tx.timestamp).toLocaleDateString()}</span>
+                            <strong>{label}</strong>
+                            <span>
+                              {new Date(tx.timestamp).toLocaleString(undefined, {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: 'numeric',
+                                minute: '2-digit',
+                              })}
+                            </span>
                           </div>
                           <div className={`wp-ledger-amount ${isCredit ? 'is-credit' : ''}`}>
                             {isCredit ? '+' : '-'}{formatGhs(tx.amount)}
-                            <small>{tx.status}</small>
                           </div>
                         </div>
                       );
-                    })
-                  )}
+                    });
+                  })()}
                 </div>
               </div>
             </section>
@@ -2544,7 +2545,6 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
           <div className="wp-modal">
             <div className="wp-modal-heading">
               <div>
-                <span className="wp-kicker">GHANA CEDI TOP-UP</span>
                 <h2>Fund Wilpower Wallet</h2>
               </div>
               <button
@@ -2642,7 +2642,6 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
             ) : (
               <div>
                 <div className="wp-ussd-card">
-                  <span className="wp-kicker">USSD AUTHORIZATION</span>
                   <strong>{topupPrompt}</strong>
                   <small>Reference: {topupReference}</small>
                 </div>
@@ -2672,7 +2671,6 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
           <div className="wp-modal wp-profile-modal">
             <div className="wp-modal-heading">
               <div>
-                <span className="wp-kicker">DRIVER PROFILE</span>
                 <h2>{driver.displayName || 'Driver'}</h2>
               </div>
               <button type="button" className="wp-icon-button" onClick={() => setProfileOpen(false)}>
@@ -2691,7 +2689,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 </div>
                 <div>
                   <strong>Profile Photo</strong>
-                  <p>Used in your driver cockpit and session receipts.</p>
+                  <p>Shown on your profile.</p>
                   <div className="wp-profile-avatar-actions">
                     <label className="wp-outline-button wp-upload-button">
                       <Camera size={14} />
@@ -2797,7 +2795,6 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
               <div className="wp-garage-box">
                 <div className="wp-garage-head">
                   <div>
-                    <span className="wp-kicker">MY VEHICLES</span>
                     <strong>Saved EVs ({profileVehicles.length})</strong>
                   </div>
                   <button

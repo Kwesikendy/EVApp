@@ -193,13 +193,11 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
           <img src="/willpower/WillPower_Logo_Reverse_V3.svg" alt="Wilpower" />
         </div>
         <div className="wp-auth-aside-copy">
-          <span className="wp-kicker wp-kicker-lime">POWER EVERY JOURNEY</span>
-          <h1>Make charging the easy part.</h1>
-          <p>Find a point, understand your session and keep moving with confidence.</p>
+          <h1>Fast EV charging in Kumasi.</h1>
+          <p>Find an open charger, plug in, and pay only for what you use.</p>
         </div>
         <div className="wp-auth-aside-foot">
-          <span className="wp-status-dot" />
-          <span>Built for Ghanaian roads · Kumasi first</span>
+          <span>Kumasi, Ghana</span>
         </div>
       </section>
 
@@ -211,12 +209,11 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
         {mode !== 'otp' ? (
           <div className="wp-auth-form">
             <div className="wp-auth-heading">
-              <span className="wp-kicker">{mode === 'signup' ? 'NEW DRIVER' : 'WELCOME BACK'}</span>
-              <h2>{mode === 'signup' ? 'Start with what’s next.' : 'Power for what’s next.'}</h2>
+              <h2>{mode === 'signup' ? 'Create an account' : 'Sign in'}</h2>
               <p>
                 {mode === 'signup'
-                  ? 'Create your driver profile in less than a minute.'
-                  : 'Sign in securely with your Ghana mobile number.'}
+                  ? 'Enter your details and mobile number to get started.'
+                  : 'Enter your Ghana mobile number to receive a code.'}
               </p>
             </div>
 
@@ -400,7 +397,7 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
 
             <button className="wp-primary-button wp-primary-wide" onClick={() => requestOtp()} disabled={loading}>
               {loading ? <span className="wp-spinner" /> : <LockKeyhole size={17} aria-hidden="true" />}
-              <span>{mode === 'signup' ? 'Create profile' : 'Continue securely'}</span>
+              <span>{mode === 'signup' ? 'Create account' : 'Continue'}</span>
               {!loading && <ArrowRight size={17} aria-hidden="true" />}
             </button>
           </div>
@@ -408,9 +405,8 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
           <div className="wp-auth-form wp-otp-form">
             <button className="wp-back-button" onClick={() => setAuthMode('login')}><ChevronLeft size={16} aria-hidden="true" /> Change number</button>
             <div className="wp-auth-heading">
-              <span className="wp-kicker">SECURE ACCESS</span>
               <div className="wp-otp-icon"><KeyRound size={22} aria-hidden="true" /></div>
-              <h2>Check your messages.</h2>
+              <h2>Enter verification code</h2>
               <p>Enter the six-digit code sent to <strong>{normalizedPhone}</strong>.</p>
             </div>
             <label className="wp-field">

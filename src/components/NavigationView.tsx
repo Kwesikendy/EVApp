@@ -687,7 +687,6 @@ export function NavigationView({ station, onClose }: NavigationViewProps) {
         <aside className="wp-navigation-panel">
           <div className="wp-navigation-heading">
             <div>
-              <span className="wp-kicker wp-kicker-lime">TURN-BY-TURN NAVIGATION</span>
               <h2 id="wp-navigation-title">{station.name}</h2>
               <p>{station.address}</p>
             </div>
