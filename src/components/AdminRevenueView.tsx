@@ -136,6 +136,17 @@ function formatGhs(amount: number): string {
   return `GH₵ ${Number(amount || 0).toFixed(2)}`;
 }
 
+function formatShortDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
 const PERIOD_OPTIONS: Array<{ id: RevenuePeriod; label: string }> = [
   { id: 'today', label: 'Today' },
   { id: '7d', label: '7 Days' },
@@ -601,7 +612,6 @@ export const AdminRevenueView: React.FC = () => {
                 </span>
                 <span>
                   <strong>{ev.routeLabel}</strong>
-                  <small>{ev.reference}</small>
                 </span>
                 <span>
                   <small>{ev.detail}</small>
@@ -613,7 +623,7 @@ export const AdminRevenueView: React.FC = () => {
                   </strong>
                 </span>
                 <span>
-                  <small>{new Date(ev.timestamp).toLocaleString()}</small>
+                  <small>{formatShortDate(ev.timestamp)}</small>
                 </span>
               </div>
             ))}
@@ -689,48 +699,50 @@ export const AdminRevenueView: React.FC = () => {
           <div className="wa-history-table">
             <div className="wa-history-row wa-history-head">
               <span>Driver</span>
-              <span>Station and outlet</span>
-              <span>Energy and rate</span>
+              <span>Station</span>
+              <span>Energy</span>
               <span>Paid</span>
-              <span>Completed</span>
+              <span>Date</span>
             </div>
-            {filteredRecords.map((r) => (
-              <div key={r.id} className="wa-history-row">
-                <span>
-                  <strong>{r.driverName}</strong>
-                  <small>
-                    {r.driverPhone || r.idTag || 'Direct'},{' '}
-                    {r.source === 'APP_WALLET'
-                      ? 'App'
-                      : r.source === 'HARDWARE_LOCAL'
-                      ? 'At the charger'
-                      : 'Fleet'}
-                  </small>
-                </span>
-                <span>
-                  <strong>{r.stationName}</strong>
-                  <small>{r.connectorLabel}, {r.reference}</small>
-                </span>
-                <span>
-                  <strong>{(typeof r.chargerKwh === 'number' ? r.chargerKwh : r.kwhDelivered).toFixed(2)} kWh</strong>
-                  <small>
-                    GH₵ {r.tariffPerKwh.toFixed(2)}/kWh
-                    {typeof r.chargerKwh === 'number' && Math.abs(r.chargerKwh - r.kwhDelivered) >= 0.01
-                      ? `, billed ${r.kwhDelivered.toFixed(2)}`
-                      : ''}
-                  </small>
-                </span>
-                <span className="is-lime">
-                  <strong>{formatGhs(r.amountGhs)}</strong>
-                  {r.refundedAmountGhs > 0 && (
-                    <small style={{ color: '#9bb09e' }}>Returned {formatGhs(r.refundedAmountGhs)}</small>
-                  )}
-                </span>
-                <span>
-                  <small>{new Date(r.endedAt).toLocaleString()}</small>
-                </span>
-              </div>
-            ))}
+            {filteredRecords.map((r) => {
+              const displayKwh = typeof r.chargerKwh === 'number' ? r.chargerKwh : r.kwhDelivered;
+              const stationDisplay =
+                r.stationId === 'CL-KSI-002' || /Station 2/i.test(r.stationName || '')
+                  ? 'Wilpower Station 2'
+                  : 'Wilpower Station 1';
+              return (
+                <div key={r.id} className="wa-history-row">
+                  <span>
+                    <strong>{r.driverName}</strong>
+                    <small>
+                      {r.driverPhone || r.idTag || 'Direct'}
+                      {r.source === 'HARDWARE_LOCAL' ? ' · At charger' : r.source === 'FLEET' ? ' · Fleet' : ''}
+                    </small>
+                  </span>
+                  <span>
+                    <strong>{stationDisplay}</strong>
+                    {r.connectorLabel && r.connectorLabel !== 'Not recorded' && (
+                      <small>{r.connectorLabel}</small>
+                    )}
+                  </span>
+                  <span>
+                    <strong>{displayKwh.toFixed(2)} kWh</strong>
+                    {typeof r.chargerKwh === 'number' && Math.abs(r.chargerKwh - r.kwhDelivered) >= 0.01 && (
+                      <small>Billed {r.kwhDelivered.toFixed(2)} kWh</small>
+                    )}
+                  </span>
+                  <span className="is-lime">
+                    <strong>{formatGhs(r.amountGhs)}</strong>
+                    {r.refundedAmountGhs > 0 && (
+                      <small style={{ color: '#9bb09e' }}>Returned {formatGhs(r.refundedAmountGhs)}</small>
+                    )}
+                  </span>
+                  <span>
+                    <small>{formatShortDate(r.endedAt)}</small>
+                  </span>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

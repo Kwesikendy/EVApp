@@ -1,5 +1,5 @@
-// Wilpower cache v22 - lifetime odometer metering guard + accurate net refund trail.
-const CACHE_NAME = 'wilpower-pwa-v22';
+// Wilpower cache v23 - cleaner Completed charges table, filtered failed handshakes, station rename cleanup.
+const CACHE_NAME = 'wilpower-pwa-v23';
 
 const STATIC_ASSETS = [
   '/',

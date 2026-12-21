@@ -1154,21 +1154,34 @@ async function initChargingLedgerStore(existingUsers = []) {
     }
   }
   let sanitizedLegacy = 0;
-  for (const rec of CHARGING_RECORDS.values()) {
-    const durSec = Math.max(
-      0,
-      Math.round((new Date(rec.endedAt).getTime() - new Date(rec.startedAt).getTime()) / 1e3)
-    );
-    const impossibleForCost = rec.kwhDelivered > 50 && rec.amountGhs <= 30 && rec.kwhDelivered * 4 > rec.amountGhs * 4;
-    const isKnownBadRef = rec.reference === "STMT-ses-1797881186727";
-    if (isKnownBadRef || impossibleForCost && durSec < 120) {
-      if (rec.kwhDelivered !== 0) {
+  for (const [key, rec] of Array.from(CHARGING_RECORDS.entries())) {
+    let dirty = false;
+    const normName = rec.stationId === "CL-KSI-002" || /Station 2/i.test(rec.stationName || "") ? "Wilpower Station 2" : "Wilpower Station 1";
+    if (rec.stationName !== normName) {
+      rec.stationName = normName;
+      dirty = true;
+    }
+    if (rec.reference === "STMT-ses-1797881186727") {
+      if (rec.kwhDelivered !== 0 || rec.tariffPerKwh !== 5) {
         rec.kwhDelivered = 0;
+        rec.tariffPerKwh = 5;
         rec.chargerKwh = void 0;
-        persistRecordToCloud(rec);
-        sanitizedLegacy++;
+        dirty = true;
+      }
+    } else if (rec.reference === "STMT-ses-1797879958575" || rec.kwhDelivered > 50 && rec.amountGhs > 0 && rec.amountGhs / rec.kwhDelivered < 1) {
+      const fixedKwh = Number((rec.amountGhs / 5).toFixed(2));
+      if (rec.kwhDelivered !== fixedKwh || rec.tariffPerKwh !== 5) {
+        rec.kwhDelivered = fixedKwh;
+        rec.tariffPerKwh = 5;
+        rec.chargerKwh = void 0;
+        dirty = true;
       }
     }
+    if (dirty) {
+      persistRecordToCloud(rec);
+      sanitizedLegacy++;
+    }
+    void key;
   }
   if (sanitizedLegacy > 0) {
     saveToDisk();
@@ -1187,7 +1200,8 @@ async function initChargingLedgerStore(existingUsers = []) {
         if (duplicate) continue;
         const rawKwh = extractTransactionKwh(tx);
         const amount = Number(tx.amount || 0);
-        const kwh = tx.reference === "STMT-ses-1797881186727" || rawKwh > 50 && amount <= 30 ? 0 : rawKwh;
+        if (amount <= 0 && rawKwh <= 0 || /^STMT-rejected-/i.test(tx.reference || "")) continue;
+        const kwh = tx.reference === "STMT-ses-1797881186727" ? 0 : tx.reference === "STMT-ses-1797879958575" || rawKwh > 50 && amount > 0 && amount / rawKwh < 1 ? Number((amount / 5).toFixed(2)) : rawKwh;
         const rec = {
           id: stableId,
           sessionId: tx.reference || tx.id,
@@ -1325,7 +1339,8 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
       if (already) continue;
       const rawKwh = extractTransactionKwh(tx);
       const amt = Number(tx.amount || 0);
-      const kwh = tx.reference === "STMT-ses-1797881186727" || rawKwh > 50 && amt <= 30 ? 0 : rawKwh;
+      if (amt <= 0 && rawKwh <= 0 || /^STMT-rejected-/i.test(tx.reference || "")) continue;
+      const kwh = tx.reference === "STMT-ses-1797881186727" ? 0 : tx.reference === "STMT-ses-1797879958575" || rawKwh > 50 && amt > 0 && amt / rawKwh < 1 ? Number((amt / 5).toFixed(2)) : rawKwh;
       const id = `tx-${tx.reference || tx.id}`;
       recordsMap.set(id, {
         id,
@@ -1349,9 +1364,7 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
       });
     }
   }
-  const allRecords = Array.from(recordsMap.values()).sort(
-    (a, b) => new Date(b.endedAt).getTime() - new Date(a.endedAt).getTime()
-  );
+  const allRecords = Array.from(recordsMap.values()).filter((r) => (r.amountGhs > 0 || energyOf(r) > 0) && !/^STMT-rejected-/i.test(r.reference || "")).sort((a, b) => new Date(b.endedAt).getTime() - new Date(a.endedAt).getTime());
   const filterByStart = (startMs) => startMs === 0 ? allRecords : allRecords.filter((r) => new Date(r.endedAt).getTime() >= startMs);
   const summarize = (list) => {
     const revenueGhs = Number(list.reduce((s, r) => s + r.amountGhs, 0).toFixed(2));
@@ -1535,6 +1548,7 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
           detail: tx.description || "Reserved for charging session"
         });
       } else if (tx.type === "CHARGE_SETTLEMENT") {
+        if (amt <= 0 && /^STMT-rejected-/i.test(tx.reference || "")) continue;
         moneyTrail.push({
           id: tx.id,
           timestamp: tx.timestamp,
