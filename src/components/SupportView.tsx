@@ -372,7 +372,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
                 type="text"
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
-                placeholder="e.g. Paystack top-up or Station 1 outlet question"
+                placeholder="e.g. Mobile Money top-up or Station 1 outlet question"
                 maxLength={140}
                 required
               />

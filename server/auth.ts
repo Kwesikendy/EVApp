@@ -44,6 +44,7 @@ export function extractTransactionKwh(tx: WalletTransaction): number {
 export interface UserProfile {
   id: string;
   phoneNumber: string;
+  paymentPhoneNumber?: string;
   displayName: string;
   email?: string;
   avatarUrl?: string;
@@ -607,6 +608,7 @@ export async function sendOtp(
 export interface VerifyOtpMetadata {
   displayName?: string;
   email?: string;
+  paymentPhoneNumber?: string;
   selectedEv?: string;
   vehicleName?: string;
   batteryCapacityKwh?: number;
@@ -703,10 +705,15 @@ export function verifyOtp(
 
     const hasVehicleInfo = Boolean(rawVehicleName || metadata?.vehiclePlate?.trim());
 
+    const normalizedPaymentPhone = metadata?.paymentPhoneNumber?.trim()
+      ? normalizeGhanaPhoneNumber(metadata.paymentPhoneNumber.trim())
+      : normalized;
+
     user = {
       id: `usr-gh-${Date.now().toString(36)}`,
       phoneNumber: normalized,
-      displayName: metadata?.displayName || (isPlayReviewer ? 'Play Store Reviewer' : 'Wilpower Driver'),
+      paymentPhoneNumber: normalizedPaymentPhone,
+      displayName: metadata?.displayName || (isPlayReviewer ? 'Play Store Reviewer' : 'Account Holder'),
       email: metadata?.email || (isPlayReviewer ? 'reviewer@wilpowerevhub.com' : ''),
       walletBalance: 0.00,
       heldEscrow: 0.00,
@@ -867,34 +874,41 @@ export function getUserWallet(phoneNumber?: string): {
 }
 
 /**
- * Top up driver wallet with instant disk persistence and audit log entry
+ * Find a registered account by its primary login phone OR its saved payment phone number.
+ */
+export function findUserByAccountOrPaymentPhone(rawPhone: string): UserProfile | undefined {
+  const norm = normalizeGhanaPhoneNumber(rawPhone);
+  const direct = USERS_DB.get(norm);
+  if (direct) return direct;
+  for (const user of USERS_DB.values()) {
+    if (user.paymentPhoneNumber && normalizeGhanaPhoneNumber(user.paymentPhoneNumber) === norm) {
+      return user;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Top up an existing registered driver wallet with instant persistence and audit log entry.
+ * NEVER auto-creates ghost "Wilpower Driver" accounts for unregistered phone numbers.
  */
 export function creditUserWallet(
   phoneNumber: string,
   amount: number,
   description: string,
   reference: string,
-  provider: 'MOMO' | 'CARD'
+  provider: 'MOMO' | 'CARD',
+  accountPhoneNumber?: string
 ): UserProfile {
-  const norm = normalizeGhanaPhoneNumber(phoneNumber);
   const safeAmount = Math.max(0, +Number(amount || 0).toFixed(2));
-  let user = USERS_DB.get(norm);
+  const user =
+    (accountPhoneNumber ? USERS_DB.get(normalizeGhanaPhoneNumber(accountPhoneNumber)) : undefined) ||
+    findUserByAccountOrPaymentPhone(phoneNumber);
 
   if (!user) {
-    user = {
-      id: `usr-gh-${Date.now().toString(36)}`,
-      phoneNumber: norm,
-      displayName: 'Wilpower Driver',
-      email: '',
-      walletBalance: 0,
-      heldEscrow: 0,
-      defaultPaymentMethod: provider === 'CARD' ? 'MASTERCARD' : 'MTN_MOMO',
-      registeredVehicles: [],
-      transactions: [],
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    USERS_DB.set(norm, user);
+    throw new Error(
+      `No registered Wilpower account found for ${normalizeGhanaPhoneNumber(accountPhoneNumber || phoneNumber)}. Payments can only be credited to an existing registered account.`
+    );
   }
 
   if (!user.transactions) user.transactions = [];

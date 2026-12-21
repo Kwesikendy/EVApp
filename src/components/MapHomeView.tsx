@@ -171,16 +171,16 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
       const lngOffset = idx === 1 ? 0.00018 : 0;
       const icon = L.divIcon({
         className: 'wp-home-pin-wrap',
-        html: `<div class="wp-home-pin ${isSelected ? 'is-selected' : ''}"><img src="/willpower/WillPower_App_Icon_V3.png" alt="Wilpower Hub" /></div>`,
-        iconSize: [38, 38],
-        iconAnchor: [19, 19],
+        html: `<div class="wp-home-pin ${isSelected ? 'is-selected' : ''}"><svg width="38" height="48" viewBox="0 0 38 48" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M19 2C10.163 2 3 9.163 3 18C3 29.25 19 45 19 45C19 45 35 29.25 35 18C35 9.163 27.837 2 19 2Z" fill="${isSelected ? '#bdf22e' : '#102418'}" stroke="${isSelected ? '#0b1610' : '#bdf22e'}" stroke-width="2.4"/><circle cx="19" cy="18" r="9.5" fill="${isSelected ? '#0b1610' : '#bdf22e'}"/><path d="M16.5 13.5V16.5M21.5 13.5V16.5M14.5 16.5H23.5V18.5C23.5 20.985 21.485 23 19 23C16.515 23 14.5 20.985 14.5 18.5V16.5ZM19 23V25.5" stroke="${isSelected ? '#bdf22e' : '#0b1610'}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></div>`,
+        iconSize: [38, 48],
+        iconAnchor: [19, 46],
       });
       const marker = L.marker([st.latitude + latOffset, st.longitude + lngOffset], {
         icon,
         zIndexOffset: isSelected ? 400 : 200,
       })
         .addTo(map)
-        .bindTooltip(st.name, { direction: 'top', offset: [0, -18] });
+        .bindTooltip(st.name, { direction: 'top', offset: [0, -44] });
       marker.on('click', () => {
         onSelectStation(st.id, st.connectors[0]?.connectorId || 1);
       });
@@ -413,7 +413,6 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
             <div className="wp-maphome-switcher" role="tablist" aria-label="Select charging station">
               {stations.map((st, idx) => {
                 const isSelected = hasPickedStation && st.id === selectedStation.id;
-                const maxKw = Math.max(...st.connectors.map((c) => c.maxPowerKw || 0), 40);
                 return (
                   <button
                     key={st.id}
@@ -428,7 +427,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                     }}
                   >
                     <span>Station {idx + 1}</span>
-                    <small>{maxKw} kW</small>
+                    <small>{st.connectors.length > 1 ? `${st.connectors.length} Outlets` : '1 Outlet'}</small>
                   </button>
                 );
               })}
@@ -439,11 +438,10 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
             <div className="wp-maphome-picker">
               <div className="wp-maphome-picker-head">
                 <h2>Choose a Charging Station</h2>
-                <p>Select Station 1 (160 kW) or Station 2 (40 kW) at Greenwood Event Center to continue.</p>
+                <p>Select Station 1 or Station 2 at Greenwood Event Center to continue.</p>
               </div>
               <div className="wp-maphome-picker-grid">
                 {stations.map((st, idx) => {
-                  const maxKw = Math.max(...st.connectors.map((c) => c.maxPowerKw || 0), 40);
                   const avail = st.isOnline ? st.connectors.filter((c) => isConnectorReady(c.status)).length : 0;
                   const busy = st.isOnline ? st.connectors.filter((c) => isConnectorBusy(c.status)).length : 0;
                   const allBusy = st.isOnline && avail === 0 && busy > 0;
@@ -467,7 +465,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                       </div>
                       <div className="wp-maphome-pick-body">
                         <div className="wp-maphome-pick-top">
-                          <strong>Station {idx + 1} · {maxKw} kW</strong>
+                          <strong>Station {idx + 1}</strong>
                           <span
                             className={`wp-maphome-status ${
                               !st.isOnline ? 'is-offline' : allBusy ? 'is-in-use' : 'is-online'
@@ -479,12 +477,12 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                         </div>
                         <small>
                           {!st.isOnline
-                            ? `${st.connectors.length > 1 ? 'Dual GB/T' : 'Single Gun GB/T'} · Unavailable`
+                            ? `${st.connectors.length > 1 ? `${st.connectors.length} Outlets` : '1 Outlet'} · Unavailable`
                             : allBusy
-                              ? `${st.connectors.length > 1 ? 'Dual GB/T' : 'Single Gun GB/T'} · Currently In Use`
+                              ? `${st.connectors.length > 1 ? `${st.connectors.length} Outlets` : '1 Outlet'} · Currently In Use`
                               : st.connectors.length > 1
-                                ? `Dual GB/T · ${avail} Ready${busy > 0 ? ` · ${busy} In Use` : ''}`
-                                : 'Single Gun GB/T · Available'}
+                                ? `${avail} Ready${busy > 0 ? ` · ${busy} In Use` : ''}`
+                                : 'Available'}
                         </small>
                         <span className="wp-maphome-pick-rate">GH₵ {(st.connectors[0]?.tariffPerKwh ?? 5).toFixed(2)}/kWh</span>
                       </div>
@@ -539,8 +537,8 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                     {busyCount > 0 && availableCount > 0
                       ? `${busyCount} In Use`
                       : selectedStation.connectors.length > 1
-                        ? 'Dual GB/T'
-                        : '40kW GB/T'}
+                        ? `${selectedStation.connectors.length} Outlets`
+                        : '1 Outlet'}
                   </span>
                 </div>
               </div>
@@ -576,7 +574,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                         }}
                       >
                         <strong>{c.label || `Outlet ${c.connectorId}`}</strong>
-                        <span>{c.maxPowerKw} kW {c.type} · {effectiveStatus}</span>
+                        <span>{effectiveStatus}</span>
                       </button>
                     );
                   })}
@@ -585,7 +583,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                 <div className="wp-maphome-single-gun">
                   <Plug size={15} />
                   <span>
-                    Single Gun · <strong>{activeConnector?.maxPowerKw ?? 40} kW {activeConnector?.type ?? 'GB/T'}</strong> (
+                    <strong>{activeConnector?.label || 'Outlet A'}</strong> ·{' '}
                     {!selectedStation.isOnline
                       ? 'Offline · Unavailable'
                       : isConnectorBusy(activeConnector?.status)
@@ -593,7 +591,6 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                         : activeConnector?.status === 'Preparing'
                           ? 'Cable Connected · Ready'
                           : activeConnector?.status ?? 'Available'}
-                    )
                   </span>
                 </div>
               )}

@@ -178,6 +178,7 @@ interface RegisteredVehicle {
 
 interface DriverSession {
   phoneNumber: string;
+  paymentPhoneNumber?: string;
   displayName: string;
   accountType: AccountType;
   vehiclePlate: string;
@@ -248,7 +249,7 @@ const defaultStation: Station = {
 const defaultWallet: WalletState = {
   availableBalance: 0,
   heldBalance: 0,
-  phoneNumber: '+233248901204',
+  phoneNumber: '',
   transactions: [],
 };
 
@@ -437,6 +438,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
   const [profileBusy, setProfileBusy] = useState(false);
   const [profileName, setProfileName] = useState('');
   const [profileEmail, setProfileEmail] = useState('');
+  const [profilePaymentPhone, setProfilePaymentPhone] = useState('');
   const [profileCardId, setProfileCardId] = useState('');
   const [profileAvatar, setProfileAvatar] = useState<string | undefined>(undefined);
   const [profileTargetLimit, setProfileTargetLimit] = useState(85);
@@ -495,7 +497,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
     }
   }, [theme]);
 
-  async function refreshPlatform(phoneNumber = driver?.phoneNumber || '+233248901204') {
+  async function refreshPlatform(phoneNumber = driver?.phoneNumber || '') {
     try {
       const [stationRes, walletRes, sessionRes, ocppRes, ocppStatusRes] = await Promise.all([
         fetch('/api/stations'),
@@ -562,14 +564,14 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       .then(({ ok, data }) => {
         if (cancelled) return;
         if (!ok || !data?.success) {
-          notify(data?.error || 'Paystack payment could not be verified yet.');
+          notify(data?.error || 'Payment could not be verified yet.');
           return;
         }
         if (data.wallet) setWallet(data.wallet);
-        notify(`Paystack confirmed ${formatGhs(Number(data.amount || 0))}. Ref ${data.reference}.`);
+        notify(`Wallet credited with ${formatGhs(Number(data.amount || 0))}. Ref ${data.reference}.`);
       })
       .catch(() => {
-        if (!cancelled) notify('Could not reach the server to verify Paystack payment.');
+        if (!cancelled) notify('Could not reach the server to verify your payment.');
       })
       .finally(() => {
         if (cancelled) return;
@@ -588,7 +590,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
   function saveDriver(nextDriver: DriverSession) {
     setDriver(nextDriver);
     onUpdateUser?.(nextDriver);
-    setTopupPhone(formatLocalPhone(nextDriver.phoneNumber));
+    setTopupPhone(formatLocalPhone(nextDriver.paymentPhoneNumber || nextDriver.phoneNumber));
     try {
       localStorage.setItem(SESSION_KEY, JSON.stringify(nextDriver));
     } catch {
@@ -597,8 +599,9 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
   }
 
   function syncDraftFromDriver(source: DriverSession) {
-    setProfileName(source.displayName || 'Wilpower Driver');
+    setProfileName(source.displayName || '');
     setProfileEmail(source.email || '');
+    setProfilePaymentPhone(formatLocalPhone(source.paymentPhoneNumber || source.phoneNumber));
     setProfileCardId(source.ghanaCardId || '');
     setProfileAvatar(source.avatarUrl);
     setProfileTargetLimit(source.targetChargeLimit || 85);
@@ -639,7 +642,8 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
         profile.email && profile.email !== 'driver@chargelink.com.gh' ? profile.email : '';
       saveDriver({
         phoneNumber: profile.phoneNumber || driver?.phoneNumber || phoneNumber,
-        displayName: incomingName || existingName || nameInput.trim() || 'Wilpower Driver',
+        paymentPhoneNumber: profile.paymentPhoneNumber || driver?.paymentPhoneNumber || profile.phoneNumber || driver?.phoneNumber || phoneNumber,
+        displayName: incomingName || existingName || nameInput.trim() || 'Driver',
         accountType: profile.accountType === 'fleet' ? 'fleet' : (driver?.accountType || accountType),
         vehiclePlate: firstVehicle?.licensePlate || driver?.vehiclePlate || plateInput.trim() || 'No plate',
         email: incomingEmail || driver?.email || '',
@@ -722,10 +726,14 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
         licensePlate: driver.vehiclePlate || 'No plate',
       },
     ];
+    const cleanedPaymentPhone = profilePaymentPhone.trim()
+      ? normalizePhone(profilePaymentPhone)
+      : driver.phoneNumber;
     const nextDriver: DriverSession = {
       ...driver,
       displayName: profileName.trim() || driver.displayName,
       email: profileEmail.trim(),
+      paymentPhoneNumber: cleanedPaymentPhone,
       avatarUrl: profileAvatar,
       ghanaCardId: profileCardId.trim(),
       targetChargeLimit: profileTargetLimit,
@@ -741,6 +749,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           phoneNumber: driver.phoneNumber,
+          paymentPhoneNumber: nextDriver.paymentPhoneNumber,
           displayName: nextDriver.displayName,
           email: nextDriver.email,
           avatarUrl: nextDriver.avatarUrl || '',
@@ -901,9 +910,9 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       if (data.wallet) setWallet(data.wallet);
       setView('charging');
       refreshPlatform();
-      notify(`Charging started on ${connector.label || `Outlet ${connector.connectorId}`} (${connector.type}).`);
+      notify(`Charging started on ${connector.label || `Outlet ${connector.connectorId}`}.`);
     } catch {
-      notify('Could not reach OCPP 1.6J CSMS.');
+      notify('Could not reach the charging station right now.');
     }
   }
 
@@ -958,7 +967,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       setActiveSession(null);
       if (data.wallet) setWallet(data.wallet);
       refreshPlatform();
-      notify('Session stopped via OCPP 1.6J StopTransaction. Unused escrow returned.');
+      notify('Charging stopped. Unused balance returned to your wallet.');
     } catch {
       notify('Unable to stop session right now.');
     }
@@ -1100,7 +1109,8 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       return;
     }
     setTopupBusy(true);
-    const phone = normalizePhone(topupPhone || driver?.phoneNumber || wallet.phoneNumber);
+    const accountPhone = normalizePhone(driver?.phoneNumber || wallet.phoneNumber);
+    const paymentPhone = normalizePhone(topupPhone || driver?.paymentPhoneNumber || accountPhone);
 
     try {
       const paystackRes = await fetch('/api/wallet/paystack-initialize', {
@@ -1108,7 +1118,9 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           amount,
-          phone,
+          phone: paymentPhone,
+          paymentPhone,
+          accountPhone,
           email: driver?.email,
           displayName: driver?.displayName,
           channels: topupChannel === 'CARD' ? ['card'] : ['mobile_money', 'card'],
@@ -1118,12 +1130,12 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       const authUrl = paystackData?.authorization_url || paystackData?.authorizationUrl;
 
       if (paystackRes.ok && authUrl) {
-        notify('Connecting to Paystack live MoMo / Card prompt...');
+        notify('Opening secure payment prompt...');
         window.location.assign(authUrl);
         return;
       }
 
-      notify(paystackData?.error || 'Could not initialize Paystack checkout.');
+      notify(paystackData?.error || 'Could not start payment checkout.');
     } catch {
       notify('Could not reach payment server. Check your internet connection and try again.');
     } finally {
@@ -1188,12 +1200,12 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
             <span className="wp-kicker">GHANA ELECTRIC MOBILITY NETWORK</span>
             <h1>Clean power for every corridor.</h1>
             <p>
-              Locate high-output DC chargers, authorize Ghana Cedi Mobile Money escrow, and track live OCPP 1.6J energy delivery from one calm driver cockpit.
+              Locate fast EV chargers, top up your Ghana Cedi wallet, and track your live charging session in one calm place.
             </p>
           </div>
           <div className="wp-auth-aside-foot">
             <span className="wp-status-dot" />
-            <span>Kumasi Greenwood Hub · MaxPower VCP160 160 kW · OCPP 1.6J Online</span>
+            <span>Kumasi · Greenwood Event Center Hub</span>
           </div>
         </aside>
 
@@ -1207,7 +1219,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
               <div className="wp-auth-heading">
                 <span className="wp-kicker">DRIVER ACCESS</span>
                 <h2>{authMode === 'signin' ? 'Sign in to Wilpower' : 'Create your driver pass'}</h2>
-                <p>Use your Ghana mobile number to receive a six-digit Moolre SMS verification code.</p>
+                <p>Use your Ghana mobile number to receive a six-digit SMS verification code.</p>
               </div>
 
               <div className="wp-auth-switch" role="tablist" aria-label="Authentication mode">
@@ -1245,7 +1257,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                       {[
                         { id: 'personal', label: 'Personal EV', desc: 'MoMo & card wallet', icon: User },
                         { id: 'fleet', label: 'Fleet Pass', desc: 'Corporate VIN billing', icon: Building2 },
-                        { id: 'operator', label: 'Site Host', desc: 'OCPP 1.6J telemetry', icon: Gauge },
+                        { id: 'operator', label: 'Site Host', desc: 'Station management', icon: Gauge },
                       ].map((item) => {
                         const Icon = item.icon;
                         return (
@@ -1312,7 +1324,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
               <div className="wp-auth-heading">
                 <span className="wp-kicker">SMS VERIFICATION</span>
                 <h2>Enter 6-digit code</h2>
-                <p>Sent via Moolre SMS Gateway to <strong>{normalizePhone(phoneInput)}</strong></p>
+                <p>Sent via SMS to <strong>{normalizePhone(phoneInput)}</strong></p>
               </div>
 
               {demoOtp && (
@@ -1416,8 +1428,8 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
         <div className="wp-sidebar-bottom">
           <div className="wp-side-message">
-            <span className="wp-kicker">GREENWOOD HUB LIVE</span>
-            <p>MaxPower VCP160 160 kW DC Fast Charger commissioned on OCPP 1.6J at Kumasi.</p>
+            <span className="wp-kicker">GREENWOOD HUB</span>
+            <p>Fast EV charging now open at Greenwood Event Center, Kumasi.</p>
           </div>
 
           <div className="wp-user-card">
@@ -1540,9 +1552,9 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
             <section className="wp-page">
               <div className="wp-page-header">
                 <div>
-                  <span className="wp-kicker">WILPOWER DRIVER COCKPIT</span>
+                  <span className="wp-kicker">WILPOWER DRIVER</span>
                   <h1>Good day, {(driver.displayName || 'Driver').split(' ')[0]}.</h1>
-                  <p>Everything needed to locate a charger, fund your Ghana Cedi wallet, and monitor your EV session on OCPP 1.6 Edition 2.</p>
+                  <p>Locate a charger, top up your Ghana Cedi wallet, and monitor your EV charging session.</p>
                 </div>
                 <div className="wp-page-header-side">
                   <button type="button" className="wp-outline-button" onClick={() => setTopupOpen(true)}>
@@ -1557,11 +1569,11 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   <div className="wp-hero-signal">
                     <span className="wp-status-dot" />
                     <span>{(selectedStation?.name || 'Greenwood Event Center').toUpperCase()}</span>
-                    <span>{selectedStation?.isOnline ? 'ONLINE · OCPP 1.6J' : 'OFFLINE'}</span>
+                    <span>{selectedStation?.isOnline ? 'ONLINE' : 'OFFLINE'}</span>
                   </div>
-                  <h2>160 kW DC fast charging, built for Ghana.</h2>
+                  <h2>Fast EV charging, built for Ghana.</h2>
                   <p>
-                    {selectedStation?.address || 'Greenwood Event Center, Kumasi'}. Dual-gun MaxPower VCP160 hardware commissioned with Outlet A (GB/T) and Outlet B (GB/T) at {formatGhs(5.0)}/kWh.
+                    {selectedStation?.address || 'Greenwood Event Center, Kumasi'}. Charge easily on Outlet A or Outlet B at {formatGhs(5.0)}/kWh.
                   </p>
                   <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                     <button
@@ -1570,7 +1582,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                       onClick={() => startCharging(selectedStation, 1)}
                     >
                       <Power size={16} />
-                      <span>Charge on Outlet A (GB/T)</span>
+                      <span>Charge on Outlet A</span>
                       <ArrowUpRight size={17} />
                     </button>
                     <button
@@ -1579,31 +1591,31 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                       onClick={() => startCharging(selectedStation, 2)}
                     >
                       <Power size={16} />
-                      <span>Charge on Outlet B (GB/T)</span>
+                      <span>Charge on Outlet B</span>
                     </button>
                   </div>
 
                   <div className="wp-hero-stats">
                     <div>
-                      <strong>160 kW</strong>
-                      <span>Shared DC Output</span>
+                      <strong>Fast DC</strong>
+                      <span>High-Speed Charging</span>
                     </div>
                     <div>
                       <strong>{formatGhs(5.0)}</strong>
-                      <span>Energy Tariff / kWh</span>
+                      <span>Rate per kWh</span>
                     </div>
                     <div>
                       <strong>Outlet A + B</strong>
-                      <span>Dual GB/T Ready</span>
+                      <span>Ready to Charge</span>
                     </div>
                   </div>
                 </div>
 
                 <div className="wp-hero-image">
                   <div className="wp-hero-image-grid" />
-                  <img src={HERO_PHOTO} alt="Wilpower charging concept" />
-                  <b>PILE ID · {selectedStation?.stationId || 'CL-KSI-001'}</b>
-                  <span>WILPOWER · KUMASI CORRIDOR</span>
+                  <img src={HERO_PHOTO} alt="Wilpower charging hub" />
+                  <b>GREENWOOD HUB</b>
+                  <span>WILPOWER · KUMASI</span>
                 </div>
               </div>
 
@@ -1731,11 +1743,11 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
             <section className="wp-page">
               <div className="wp-page-header">
                 <div>
-                  <span className="wp-kicker">LIVE OCPP 1.6 EDITION 2 TELEMETRY</span>
+                  <span className="wp-kicker">CHARGING</span>
                   <h1>{activeSession ? 'Charging in progress.' : 'Charging stations.'}</h1>
                   <p>
                     {activeSession
-                      ? `Active session on ${activeStationObj?.name || activeSession.stationId} (${activeSession.connectorLabel || `Outlet ${activeSession.connectorId}`}).`
+                      ? `Active session on ${activeStationObj?.name || 'Greenwood Event Center'} (${activeSession.connectorLabel || `Outlet ${activeSession.connectorId}`}).`
                       : 'View both Greenwood Event Center stations, live availability, or scan a charger QR sticker.'}
                   </p>
                 </div>
@@ -1763,14 +1775,13 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                     {stations.map((st, idx) => {
                       const isInUse =
                         st.stationId === activeSession.stationId || st.id === activeSession.stationId;
-                      const maxKw = Math.max(...st.connectors.map((c) => c.maxPowerKw || 0), 40);
                       return (
                         <div
                           key={st.id}
                           className={`wp-charge-station-pill ${isInUse ? 'is-using' : ''}`}
                         >
                           <div className="wp-charge-station-pill-top">
-                            <strong>Station {idx + 1} · {maxKw} kW</strong>
+                            <strong>Station {idx + 1}</strong>
                             {isInUse ? (
                               <span className="wp-live-badge">
                                 <span className="wp-status-dot" />
@@ -1784,7 +1795,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                             )}
                           </div>
                           <small>
-                            {st.name} ({st.stationId}) · {st.connectors.length > 1 ? 'Dual GB/T' : 'Single GB/T'}
+                            {st.name} · {st.connectors.length > 1 ? `${st.connectors.length} Outlets` : '1 Outlet'}
                           </small>
                         </div>
                       );
@@ -1796,13 +1807,13 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                       <div className="wp-charge-card-top">
                         <div>
                           <span className="wp-kicker">
-                            {activeSession.stationId} · {activeSession.connectorLabel || `OUTLET ${activeSession.connectorId}`} ({activeSession.connectorType || 'GB/T'})
+                            {activeSession.connectorLabel || `OUTLET ${activeSession.connectorId}`}
                           </span>
                           <h2>{activeStationObj?.name || selectedStation.name}</h2>
                         </div>
                         <span className="wp-live-badge">
                           <span className="wp-status-dot" />
-                          TX #{activeSession.transactionId || 98421}
+                          ACTIVE
                         </span>
                       </div>
 
@@ -1814,29 +1825,29 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                       >
                         <div>
                           <strong>{Math.round(activeSession.currentSocPercent)}%</strong>
-                          <span>Target {activeSession.targetSocPercent}% SoC</span>
+                          <span>Target {activeSession.targetSocPercent}%</span>
                         </div>
                       </div>
 
                       <div className="wp-charge-stats">
                         <div>
                           <strong>{activeSession.currentPowerKw.toFixed(1)} kW</strong>
-                          <span>Active Power</span>
+                          <span>Charging Speed</span>
                         </div>
                         <div>
                           <strong>{activeSession.kwhDelivered.toFixed(2)} kWh</strong>
-                          <span>Charge Capacity</span>
+                          <span>Energy Added</span>
                         </div>
                         <div>
                           <strong>{formatGhs(activeSession.accruedCost)}</strong>
-                          <span>Consumption</span>
+                          <span>Current Cost</span>
                         </div>
                       </div>
 
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                         <button type="button" className="wp-danger-button" onClick={() => stopCharging()}>
                           <Square size={15} />
-                          <span>Stop Charging &amp; Settle</span>
+                          <span>Stop Charging</span>
                         </button>
                         <button
                           type="button"
@@ -1850,51 +1861,39 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                     </div>
 
                     <div className="wp-detail-card">
-                      <h2>{activeStationObj?.name || 'Charger'} HMI & Escrow Readout</h2>
+                      <h2>Session Summary</h2>
                       <div className="wp-detail-row">
-                        <span>Charging voltage</span>
-                        <strong>{activeSession.voltageV.toFixed(1)} V</strong>
+                        <span>Energy delivered</span>
+                        <strong>{activeSession.kwhDelivered.toFixed(2)} kWh</strong>
                       </div>
                       <div className="wp-detail-row">
-                        <span>Charging current</span>
-                        <strong>{activeSession.currentA.toFixed(1)} A</strong>
-                      </div>
-                      <div className="wp-detail-row">
-                        <span>Charge capacity (Energy.Active.Import)</span>
-                        <strong>{activeSession.kwhDelivered.toFixed(2)} kWh ({activeSession.meterStopWh || 142550} Wh)</strong>
-                      </div>
-                      <div className="wp-detail-row">
-                        <span>Charging time / Remaining time</span>
+                        <span>Charging time / Est. remaining</span>
                         <strong>{formatDuration(activeSession.elapsedSeconds)} / {activeSession.remainingMinutes ?? 22} min</strong>
                       </div>
                       <div className="wp-detail-row">
-                        <span>Amount of consumption</span>
+                        <span>Current cost</span>
                         <strong>{formatGhs(activeSession.accruedCost)}</strong>
                       </div>
                       <div className="wp-detail-row">
-                        <span>Card / Wallet balance</span>
+                        <span>Wallet balance</span>
                         <strong>{formatGhs(activeSession.cardBalanceGhs ?? wallet.availableBalance)}</strong>
                       </div>
                       <div className="wp-detail-row">
-                        <span>Current electricity price</span>
+                        <span>Charging rate</span>
                         <strong>{formatGhs(activeSession.tariffPerKwh || 5.00)} / kWh</strong>
                       </div>
                       <div className="wp-detail-row">
-                        <span>Pre-authorization escrow hold</span>
+                        <span>Held deposit</span>
                         <strong>{formatGhs(activeSession.preauthHoldAmount)}</strong>
                       </div>
                       <div className="wp-detail-row">
-                        <span>Estimated wallet refund</span>
+                        <span>Estimated wallet return</span>
                         <strong>{formatGhs(Math.max(0, activeSession.preauthHoldAmount - activeSession.accruedCost))}</strong>
-                      </div>
-                      <div className="wp-detail-row">
-                        <span>Pile / Stake ID & Temperature</span>
-                        <strong>{activeStationObj?.pileNumber || selectedStation?.pileNumber || '19046744073709551615'} · {(activeSession?.temperatureC || 34.8).toFixed(1)} °C</strong>
                       </div>
                       <div className="wp-notice">
                         <ShieldCheck size={17} />
                         <span>
-                          OCPP 1.6J MeterValues.req sampled every 3 seconds. Unused escrow returns automatically to your Wilpower wallet upon StopTransaction.
+                          You are only billed for the exact energy delivered. Any unused deposit returns automatically to your wallet when you stop charging.
                         </span>
                       </div>
                     </div>
@@ -1928,7 +1927,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                       <div key={st.id} className="wp-charge-station-card">
                         <div className="wp-charge-station-head">
                           <div>
-                            <span className="wp-kicker">STATION {idx + 1} · {st.stationId}</span>
+                            <span className="wp-kicker">STATION {idx + 1}</span>
                             <h2>{st.name}</h2>
                           </div>
                           <span
@@ -1946,7 +1945,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                         </div>
 
                         <div className="wp-charge-station-meta">
-                          <span><strong>{maxKw} kW</strong> {st.connectors.length > 1 ? 'Dual GB/T' : 'Single GB/T'}</span>
+                          <span><strong>{st.connectors.length > 1 ? `${st.connectors.length} Outlets` : '1 Outlet'}</strong></span>
                           <span><strong>GH₵ {rate.toFixed(2)}</strong> / kWh</span>
                           <span>
                             {!st.isOnline
@@ -2010,8 +2009,8 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                                       ? `Start Charging · ${gunLabel} (Cable Plugged In)`
                                       : canStart
                                         ? st.connectors.length > 1
-                                          ? `Start ${gunLabel} (${c.maxPowerKw} kW ${c.type})`
-                                          : `Start Charging (${c.maxPowerKw} kW ${c.type})`
+                                          ? `Start Charging · ${gunLabel}`
+                                          : 'Start Charging'
                                         : `${gunLabel} · ${c.status}`}
                                   </span>
                                 </button>
@@ -2320,7 +2319,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 </label>
 
                 <label className="wp-field">
-                  <span>Subscriber Number</span>
+                  <span>Payment Mobile Number <em>(credits your account {driver?.phoneNumber ? formatLocalPhone(driver.phoneNumber) : ''})</em></span>
                   <input
                     value={topupPhone}
                     onChange={(e) => setTopupPhone(e.target.value)}
@@ -2332,10 +2331,10 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 <button type="submit" className="wp-primary-button wp-primary-wide" disabled={topupBusy}>
                   <span>
                     {topupBusy
-                      ? 'Connecting gateway...'
+                      ? 'Opening payment...'
                       : topupChannel === 'CARD'
-                        ? `Pay ${formatGhs(parseFloat(topupAmount) || 0)} with Paystack`
-                        : `Request ${formatGhs(parseFloat(topupAmount) || 0)} USSD Push`}
+                        ? `Pay ${formatGhs(parseFloat(topupAmount) || 0)} by Card`
+                        : `Pay ${formatGhs(parseFloat(topupAmount) || 0)} with Mobile Money`}
                   </span>
                   <ArrowUpRight size={17} />
                 </button>
@@ -2437,8 +2436,17 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   <input value={profileName} onChange={(e) => setProfileName(e.target.value)} required />
                 </label>
                 <label className="wp-field">
-                  <span>Ghana Mobile (Verified)</span>
+                  <span>Account Mobile Number (Verified)</span>
                   <input value={formatLocalPhone(driver.phoneNumber)} disabled />
+                </label>
+                <label className="wp-field">
+                  <span>Payment Mobile Money Number</span>
+                  <input
+                    type="tel"
+                    value={profilePaymentPhone}
+                    onChange={(e) => setProfilePaymentPhone(e.target.value)}
+                    placeholder="024 890 1204"
+                  />
                 </label>
                 <label className="wp-field">
                   <span>Email for Receipts</span>
@@ -2446,21 +2454,13 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                     type="email"
                     value={profileEmail}
                     onChange={(e) => setProfileEmail(e.target.value)}
-                    placeholder="driver@wilpower.gh"
-                  />
-                </label>
-                <label className="wp-field">
-                  <span>Ghana Card ID <em>(Optional)</em></span>
-                  <input
-                    value={profileCardId}
-                    onChange={(e) => setProfileCardId(e.target.value.toUpperCase())}
-                    placeholder="GHA-000000000-0"
+                    placeholder="you@example.com"
                   />
                 </label>
               </div>
 
               <div className="wp-field">
-                <span>Preferred Payment Channel</span>
+                <span>Preferred Payment Method</span>
                 <div className="wp-payment-grid">
                   <button
                     type="button"
@@ -2484,13 +2484,13 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                     onClick={() => setProfilePaymentMethod('MASTERCARD')}
                   >
                     <MastercardLogo className="h-6" />
-                    <span>Paystack Card</span>
+                    <span>Bank Card</span>
                   </button>
                 </div>
               </div>
 
               <div className="wp-field">
-                <span>Target Charge Limit ({profileTargetLimit}% SoC)</span>
+                <span>Target Charge Limit ({profileTargetLimit}%)</span>
                 <div className="wp-topup-presets">
                   {[70, 80, 85, 90, 100].map((limit) => (
                     <button
@@ -2507,8 +2507,8 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
               <label className="wp-toggle-row">
                 <span>
-                  <strong>Moolre SMS Session Receipts</strong>
-                  <small>Send Ghana Cedi settlement summaries after each charge.</small>
+                  <strong>SMS Session Receipts</strong>
+                  <small>Send Ghana Cedi charging summaries after each session.</small>
                 </span>
                 <input
                   type="checkbox"

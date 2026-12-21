@@ -3,27 +3,53 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   creditUserWallet,
+  getUserProfile,
   getUserWallet,
   holdUserEscrow,
   sanitizeUserWallet,
   settleAndReleaseEscrow,
+  verifyOtp,
   type UserProfile,
 } from '../server/auth';
 
 const USERS_FILE = path.join(process.cwd(), 'data', 'users.json');
 const originalDiskSnapshot = fs.existsSync(USERS_FILE) ? fs.readFileSync(USERS_FILE, 'utf-8') : null;
 
+async function runTests() {
 try {
-  const testPhone = '+233509998877';
+  const testPhone = '+233550000100';
+  const testPaymentPhone = '+233249998811';
+
+  // Register test account offline using reviewer OTP so payments have a real registered account
+  const regRes = verifyOtp(
+    testPhone,
+    '246810',
+    {
+      displayName: 'Kwame Mensah',
+      paymentPhoneNumber: testPaymentPhone,
+    },
+    'signup'
+  );
+  assert.equal(regRes.success, true);
+  assert.equal(regRes.user?.paymentPhoneNumber, testPaymentPhone);
 
   // 1. Fresh user starts at GH₵ 0.00
   const initial = getUserWallet(testPhone);
   assert.equal(initial.availableBalance, 0, 'New user must start at 0');
 
-  // 2. Credit GH₵ 1.00 (and verify duplicate reference is idempotent)
-  creditUserWallet(testPhone, 1.0, 'Paystack top-up', 'PAY-REF-TEST-1', 'MOMO');
-  creditUserWallet(testPhone, 1.0, 'Paystack top-up duplicate', 'PAY-REF-TEST-1', 'MOMO');
+  // 2. Credit GH₵ 1.00 using a DIFFERENT payment phone number while tied to accountPhone -> must credit testPhone, never spawn ghost
+  creditUserWallet('+233550001122', 1.0, 'Wallet top-up', 'PAY-REF-TEST-1', 'MOMO', testPhone);
+  creditUserWallet('+233550001122', 1.0, 'Wallet top-up duplicate', 'PAY-REF-TEST-1', 'MOMO', testPhone);
   assert.equal(getUserWallet(testPhone).availableBalance, 1.0, 'Duplicate top-up reference must not double-credit');
+  assert.equal(getUserProfile('+233550001122'), undefined, 'Paying with a different MoMo number must NEVER create a ghost account');
+
+  // 2b. Crediting an unregistered phone with no accountPhone must throw and NEVER spawn a ghost account
+  assert.throws(
+    () => creditUserWallet('+233209990000', 50, 'Unknown top-up', 'PAY-GHOST-1', 'MOMO'),
+    /No registered Wilpower account/,
+    'Unregistered payment phone must be rejected instead of creating a ghost account'
+  );
+  assert.equal(getUserProfile('+233209990000'), undefined, 'Ghost profile must not exist after rejected credit');
 
   // 3. Settling WITHOUT an active escrow hold must fail and NOT touch balance
   const bogusSettle = settleAndReleaseEscrow(testPhone, 156.27, 25, {
@@ -121,10 +147,16 @@ try {
   assert.equal(corrupted.walletBalance, 1.0);
   assert.equal(corrupted.transactions?.length, 1);
 
-  console.log('ALL 10 PREPAID WALLET INVARIANT TESTS PASSED!');
+  console.log('ALL 11 PREPAID WALLET & NO-GHOST-ACCOUNT INVARIANT TESTS PASSED!');
 } finally {
   // Restore clean disk snapshot
   if (originalDiskSnapshot !== null) {
     fs.writeFileSync(USERS_FILE, originalDiskSnapshot, 'utf-8');
   }
 }
+}
+
+runTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

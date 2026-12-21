@@ -439,12 +439,12 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
             ) : (
               <form className="wp-qr-manual-form" onSubmit={handleManualSubmit}>
                 <label className="wp-field">
-                  <span>Charger Sticker Code</span>
+                  <span>Station Sticker Code</span>
                   <input
                     type="text"
                     value={manualInput}
                     onChange={(e) => setManualInput(e.target.value.toUpperCase())}
-                    placeholder="e.g. CL-KSI-001-A or CL-KSI-002-A"
+                    placeholder="Enter code printed below QR sticker"
                     autoFocus
                   />
                 </label>
@@ -453,13 +453,13 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                   <span>Quick select Greenwood Hub:</span>
                   <div>
                     <button type="button" onClick={() => setManualInput('CL-KSI-001-A')}>
-                      CL-KSI-001-A (160 kW)
+                      Station 1 · Outlet A
                     </button>
                     <button type="button" onClick={() => setManualInput('CL-KSI-001-B')}>
-                      CL-KSI-001-B (160 kW)
+                      Station 1 · Outlet B
                     </button>
                     <button type="button" onClick={() => setManualInput('CL-KSI-002-A')}>
-                      CL-KSI-002-A (40 kW)
+                      Station 2 · Outlet A
                     </button>
                   </div>
                 </div>
@@ -501,7 +501,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
           <div className="wp-qr-result">
             <div className="wp-qr-result-badge">
               <CheckCircle2 size={15} />
-              <span>Verified Sticker · {buildChargerShortCode(matchedStation.stationId, matchedConnector.connectorId)}</span>
+              <span>Verified Charger</span>
               <span
                 className={`wp-maphome-status ${
                   !matchedStation.isOnline ? 'is-offline' : connectorInUse ? 'is-in-use' : 'is-online'
@@ -522,7 +522,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
               <div className="wp-qr-result-specs">
                 <div>
                   <strong>{matchedConnector.label || `Outlet ${matchedConnector.connectorId}`}</strong>
-                  <span>{matchedConnector.maxPowerKw} kW {matchedConnector.type}</span>
+                  <span>Selected Outlet</span>
                 </div>
                 <div>
                   <strong className="is-lime">GH₵ {(matchedConnector.tariffPerKwh ?? 5).toFixed(2)}</strong>

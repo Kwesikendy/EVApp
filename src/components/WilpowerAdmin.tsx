@@ -39,8 +39,8 @@ type AdminView = 'dashboard' | 'stations' | 'customers' | 'support' | 'sessions'
 interface AdminSupportMessage { id: string; sender: 'driver' | 'admin'; senderName: string; body: string; createdAt: string; }
 interface AdminSupportTicket { id: string; driverPhone: string; driverName: string; driverEmail?: string; category: string; subject: string; status: 'open' | 'answered' | 'resolved'; messages: AdminSupportMessage[]; hasUnreadAdminReply: boolean; hasUnreadDriverReply: boolean; createdAt: string; updatedAt: string; }
 
-interface CustomerTransaction { id: string; timestamp: string; amount: number; type: string; status: string; provider: string; reference: string; description: string; }
-interface CustomerAccount { id: string; phoneNumber: string; displayName: string; email?: string; walletBalance: number; heldEscrow: number; customTariffPerKwh?: number; chargingCount: number; totalSpentGhs: number; totalKwhCharged?: number; registeredVehicles: Array<{ id: string; make: string; model: string; licensePlate: string; connectorType: string }>; transactions: CustomerTransaction[]; createdAt: string; updatedAt: string; }
+interface CustomerTransaction { id: string; timestamp: string; amount: number; type: string; status: string; provider: string; reference: string; description: string; kwhDelivered?: number; stationName?: string; }
+interface CustomerAccount { id: string; phoneNumber: string; paymentPhoneNumber?: string; displayName: string; email?: string; walletBalance: number; heldEscrow: number; customTariffPerKwh?: number; chargingCount: number; paymentCount?: number; totalSpentGhs: number; totalTopupsGhs?: number; totalKwhCharged?: number; registeredVehicles: Array<{ id: string; make: string; model: string; licensePlate: string; connectorType: string }>; transactions: CustomerTransaction[]; createdAt: string; updatedAt: string; }
 
 interface AdminIdentity {
   id: string;
@@ -92,8 +92,9 @@ interface OverviewPayload {
   stations: { total: number; online: number; offline: number };
   connectors: { total: number; available: number; occupied: number };
   sessions: { active: number; currentCost: number; kwhDelivered: number; activeSession?: any };
-  energy?: { totalKwhDispensed: number; totalCompletedSessions: number; totalRevenueGhs: number };
+  energy?: { totalKwhDispensed: number; totalCompletedSessions: number; totalRevenueGhs: number; totalTopupsGhs?: number; totalPaymentsCount?: number };
   recentChargingHistory?: Array<{ id: string; timestamp: string; driverName: string; driverPhone: string; kwhDelivered: number; amountGhs: number; stationName: string; reference: string; description: string }>;
+  recentPaymentHistory?: Array<{ id: string; timestamp: string; driverName: string; driverPhone: string; paymentPhoneNumber?: string; amountGhs: number; provider: string; status: string; reference: string; description: string }>;
   network: { health: string; citrineOsBridge: string; ocppVersion: string; connectedSockets?: number };
   alerts: OcppLog[];
 }
@@ -121,6 +122,7 @@ export function WilpowerAdmin() {
   const [refreshing, setRefreshing] = useState(false);
   const [customers, setCustomers] = useState<CustomerAccount[]>([]);
   const [customerSearch, setCustomerSearch] = useState('');
+  const [customerHistoryTab, setCustomerHistoryTab] = useState<'charging' | 'payments' | 'all'>('charging');
   const [selectedCustomerPhone, setSelectedCustomerPhone] = useState<string | null>(null);
   const [customerTariffInput, setCustomerTariffInput] = useState('');
   const [creditAmountInput, setCreditAmountInput] = useState('');
@@ -869,6 +871,51 @@ export function WilpowerAdmin() {
                   </div>
                 )}
               </div>
+
+              <div className="wa-panel" style={{ marginTop: 18 }}>
+                <div className="wa-panel-heading">
+                  <div>
+                    <span className="wa-eyebrow">WALLET &amp; PAYMENT LEDGER · {formatGhs(overview?.energy?.totalTopupsGhs ?? 0)} TOTAL</span>
+                    <h3>Recent Payment &amp; Top-Up History</h3>
+                  </div>
+                  <button type="button" className="wa-inline-button" onClick={() => setView('customers')}>
+                    <span>All customers</span>
+                    <ChevronRight size={14} />
+                  </button>
+                </div>
+
+                {!overview?.recentPaymentHistory || overview.recentPaymentHistory.length === 0 ? (
+                  <div className="wa-empty">
+                    <Coins size={20} />
+                    <span>No wallet payments or top-ups recorded yet.</span>
+                  </div>
+                ) : (
+                  <div className="wa-history-table">
+                    <div className="wa-history-row wa-history-head">
+                      <span>Customer</span>
+                      <span>Channel &amp; Reference</span>
+                      <span>Payment Phone</span>
+                      <span>Amount</span>
+                      <span>Timestamp</span>
+                    </div>
+                    {overview.recentPaymentHistory.map((item) => (
+                      <div key={item.id} className="wa-history-row">
+                        <span>
+                          <strong>{item.driverName}</strong>
+                          <small>{item.driverPhone}</small>
+                        </span>
+                        <span>
+                          <strong>{item.provider === 'CARD' ? 'Bank Card' : 'Mobile Money'}</strong>
+                          <small>{item.reference}</small>
+                        </span>
+                        <span><small>{item.paymentPhoneNumber || item.driverPhone}</small></span>
+                        <span className="is-lime"><strong>+{formatGhs(item.amountGhs)}</strong></span>
+                        <span><small>{new Date(item.timestamp).toLocaleString()}</small></span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </section>
           )}
 
@@ -1095,7 +1142,7 @@ export function WilpowerAdmin() {
                               <strong>{c.displayName || 'Wilpower Driver'}</strong>
                               <span>{c.phoneNumber}{c.email ? ` · ${c.email}` : ''}</span>
                               <small>
-                                Wallet: {formatGhs(c.walletBalance)} · {(c.totalKwhCharged ?? 0).toFixed(2)} kWh · {c.chargingCount} {c.chargingCount === 1 ? 'session' : 'sessions'}
+                                Wallet: {formatGhs(c.walletBalance)} · Top-ups: {formatGhs(c.totalTopupsGhs ?? 0)} · {(c.totalKwhCharged ?? 0).toFixed(2)} kWh · {c.chargingCount} {c.chargingCount === 1 ? 'session' : 'sessions'}
                                 {c.customTariffPerKwh !== undefined ? ` · Custom rate: ${formatGhs(c.customTariffPerKwh)}/kWh` : ' · Standard rate'}
                               </small>
                             </div>
@@ -1138,6 +1185,10 @@ export function WilpowerAdmin() {
                           <strong>{formatGhs(selectedCustomer.totalSpentGhs)}</strong>
                         </div>
                         <div className="wa-stat-tile">
+                          <small>Total Payments</small>
+                          <strong className="is-accent">{formatGhs(selectedCustomer.totalTopupsGhs ?? 0)}</strong>
+                        </div>
+                        <div className="wa-stat-tile">
                           <small>Customer Rate</small>
                           <strong>
                             {selectedCustomer.customTariffPerKwh !== undefined ? `${formatGhs(selectedCustomer.customTariffPerKwh)}/kWh` : 'Station Default'}
@@ -1147,8 +1198,12 @@ export function WilpowerAdmin() {
 
                       <div className="wa-info-well">
                         <div className="wa-info-row">
-                          <span>Phone</span>
+                          <span>Account Phone</span>
                           <strong>{selectedCustomer.phoneNumber}</strong>
+                        </div>
+                        <div className="wa-info-row">
+                          <span>Payment Phone</span>
+                          <strong>{selectedCustomer.paymentPhoneNumber || selectedCustomer.phoneNumber}</strong>
                         </div>
                         {selectedCustomer.email && (
                           <div className="wa-info-row">
@@ -1253,32 +1308,88 @@ export function WilpowerAdmin() {
                       </div>
 
                       <div className="wa-tx-section">
-                        <div className="wa-tx-heading">
-                          <strong>Charging &amp; Transaction History</strong>
-                          <span>{selectedCustomer.transactions?.length || 0} records</span>
-                        </div>
-                        {!selectedCustomer.transactions?.length ? (
-                          <div className="wa-empty-state is-compact">
-                            <span>No charging sessions or wallet transactions recorded yet for this customer.</span>
-                          </div>
-                        ) : (
-                          <div className="wa-tx-list">
-                            {selectedCustomer.transactions.map((tx) => (
-                              <div className="wa-tx-row" key={tx.id}>
-                                <div className="wa-customer-meta">
-                                  <strong>{tx.description || tx.type}</strong>
-                                  <span>{tx.reference} · {new Date(tx.timestamp).toLocaleString()}</span>
-                                </div>
-                                <div className="wa-tx-amount">
-                                  <strong className={tx.type === 'TOPUP' ? 'is-accent' : ''}>
-                                    {tx.type === 'TOPUP' ? '+' : ''}{formatGhs(tx.amount)}
-                                  </strong>
-                                  <small>{tx.status}</small>
-                                </div>
+                        {(() => {
+                          const allTxs = selectedCustomer.transactions || [];
+                          const chargingTxs = allTxs.filter((tx) => tx.type === 'CHARGE_SETTLEMENT');
+                          const paymentTxs = allTxs.filter((tx) => tx.type === 'TOPUP');
+                          const visibleTxs =
+                            customerHistoryTab === 'charging'
+                              ? chargingTxs
+                              : customerHistoryTab === 'payments'
+                                ? paymentTxs
+                                : allTxs;
+                          return (
+                            <>
+                              <div className="wa-tx-heading">
+                                <strong>Customer History</strong>
+                                <span>{visibleTxs.length} records</span>
                               </div>
-                            ))}
-                          </div>
-                        )}
+                              <div className="wa-history-tabs" role="tablist">
+                                <button
+                                  type="button"
+                                  className={customerHistoryTab === 'charging' ? 'is-active' : ''}
+                                  onClick={() => setCustomerHistoryTab('charging')}
+                                >
+                                  Charging History ({chargingTxs.length})
+                                </button>
+                                <button
+                                  type="button"
+                                  className={customerHistoryTab === 'payments' ? 'is-active' : ''}
+                                  onClick={() => setCustomerHistoryTab('payments')}
+                                >
+                                  Payment History ({paymentTxs.length})
+                                </button>
+                                <button
+                                  type="button"
+                                  className={customerHistoryTab === 'all' ? 'is-active' : ''}
+                                  onClick={() => setCustomerHistoryTab('all')}
+                                >
+                                  All Activity ({allTxs.length})
+                                </button>
+                              </div>
+                              {visibleTxs.length === 0 ? (
+                                <div className="wa-empty-state is-compact">
+                                  <span>
+                                    {customerHistoryTab === 'charging'
+                                      ? 'No completed charging sessions recorded yet for this customer.'
+                                      : customerHistoryTab === 'payments'
+                                        ? 'No wallet payments or top-ups recorded yet for this customer.'
+                                        : 'No transactions recorded yet for this customer.'}
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="wa-tx-list">
+                                  {visibleTxs.map((tx) => {
+                                    const kwhVal =
+                                      typeof tx.kwhDelivered === 'number' && tx.kwhDelivered > 0
+                                        ? tx.kwhDelivered
+                                        : Number(String(tx.description || '').match(/(\d+(?:\.\d+)?)\s*kWh/i)?.[1] || 0);
+                                    return (
+                                      <div className="wa-tx-row" key={tx.id}>
+                                        <div className="wa-customer-meta">
+                                          <strong>
+                                            {tx.type === 'CHARGE_SETTLEMENT'
+                                              ? `${tx.stationName || 'Greenwood Event Center'}${kwhVal > 0 ? ` · ${kwhVal.toFixed(2)} kWh` : ''}`
+                                              : tx.description || tx.type}
+                                          </strong>
+                                          <span>
+                                            {tx.provider === 'CARD' ? 'Card' : 'Mobile Money'} · {tx.reference} · {new Date(tx.timestamp).toLocaleString()}
+                                          </span>
+                                        </div>
+                                        <div className="wa-tx-amount">
+                                          <strong className={tx.type === 'TOPUP' ? 'is-accent' : ''}>
+                                            {tx.type === 'TOPUP' ? '+' : '-'}{formatGhs(tx.amount)}
+                                          </strong>
+                                          <small>{tx.status}</small>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
                     </div>
                   )}

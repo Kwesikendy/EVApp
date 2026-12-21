@@ -549,10 +549,12 @@ function verifyOtp(phoneNumber, inputCode, metadata, mode) {
       defaultPayment = "MASTERCARD";
     }
     const hasVehicleInfo = Boolean(rawVehicleName || metadata?.vehiclePlate?.trim());
+    const normalizedPaymentPhone = metadata?.paymentPhoneNumber?.trim() ? normalizeGhanaPhoneNumber(metadata.paymentPhoneNumber.trim()) : normalized;
     user = {
       id: `usr-gh-${Date.now().toString(36)}`,
       phoneNumber: normalized,
-      displayName: metadata?.displayName || (isPlayReviewer ? "Play Store Reviewer" : "Wilpower Driver"),
+      paymentPhoneNumber: normalizedPaymentPhone,
+      displayName: metadata?.displayName || (isPlayReviewer ? "Play Store Reviewer" : "Account Holder"),
       email: metadata?.email || (isPlayReviewer ? "reviewer@wilpowerevhub.com" : ""),
       walletBalance: 0,
       heldEscrow: 0,
@@ -675,25 +677,24 @@ function getUserWallet(phoneNumber) {
     transactions: user.transactions || []
   };
 }
-function creditUserWallet(phoneNumber, amount, description, reference, provider) {
-  const norm = normalizeGhanaPhoneNumber(phoneNumber);
+function findUserByAccountOrPaymentPhone(rawPhone) {
+  const norm = normalizeGhanaPhoneNumber(rawPhone);
+  const direct = USERS_DB.get(norm);
+  if (direct) return direct;
+  for (const user of USERS_DB.values()) {
+    if (user.paymentPhoneNumber && normalizeGhanaPhoneNumber(user.paymentPhoneNumber) === norm) {
+      return user;
+    }
+  }
+  return void 0;
+}
+function creditUserWallet(phoneNumber, amount, description, reference, provider, accountPhoneNumber) {
   const safeAmount = Math.max(0, +Number(amount || 0).toFixed(2));
-  let user = USERS_DB.get(norm);
+  const user = (accountPhoneNumber ? USERS_DB.get(normalizeGhanaPhoneNumber(accountPhoneNumber)) : void 0) || findUserByAccountOrPaymentPhone(phoneNumber);
   if (!user) {
-    user = {
-      id: `usr-gh-${Date.now().toString(36)}`,
-      phoneNumber: norm,
-      displayName: "Wilpower Driver",
-      email: "",
-      walletBalance: 0,
-      heldEscrow: 0,
-      defaultPaymentMethod: provider === "CARD" ? "MASTERCARD" : "MTN_MOMO",
-      registeredVehicles: [],
-      transactions: [],
-      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
-      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-    };
-    USERS_DB.set(norm, user);
+    throw new Error(
+      `No registered Wilpower account found for ${normalizeGhanaPhoneNumber(accountPhoneNumber || phoneNumber)}. Payments can only be credited to an existing registered account.`
+    );
   }
   if (!user.transactions) user.transactions = [];
   if (reference && user.transactions.some((t) => t.reference === reference && t.type === "TOPUP")) {
@@ -1346,12 +1347,17 @@ async function paystackRequest(path5, init) {
 }
 var SANDBOX_PAYSTACK_TX = /* @__PURE__ */ new Map();
 async function initializePaystackTransaction(params) {
-  const normalizedPhone = normalizeGhanaPhoneNumber(params.phoneNumber);
+  const normalizedPaymentPhone = normalizeGhanaPhoneNumber(params.phoneNumber);
+  const normalizedAccountPhone = normalizeGhanaPhoneNumber(params.accountPhoneNumber || params.phoneNumber);
   const amountInPesewas = Math.round(params.amount * 100);
   if (!Number.isFinite(amountInPesewas) || amountInPesewas <= 0) throw new Error("Invalid payment amount.");
-  const profile = getUserProfile(normalizedPhone);
-  const email = params.email || profile?.email || `${normalizedPhone.replace(/\D/g, "")}@chargelink.com.gh`;
-  const reference = `CHG-${Date.now()}-${import_crypto2.default.randomBytes(4).toString("hex")}`;
+  const profile = getUserProfile(normalizedAccountPhone) || findUserByAccountOrPaymentPhone(normalizedPaymentPhone);
+  if (!profile) {
+    throw new Error("No registered Wilpower account found. Please sign in with your registered account first.");
+  }
+  const resolvedAccountPhone = profile.phoneNumber;
+  const email = params.email || profile.email || `${resolvedAccountPhone.replace(/\D/g, "")}@wilpowerevhub.com`;
+  const reference = `WP-${Date.now()}-${import_crypto2.default.randomBytes(4).toString("hex")}`;
   if (!secretKey()) {
     const simRef = `SIM-${reference}`;
     SANDBOX_PAYSTACK_TX.set(simRef, {
@@ -1362,11 +1368,13 @@ async function initializePaystackTransaction(params) {
       channel: "mobile_money",
       metadata: {
         purpose: "wallet_topup",
-        phoneNumber: normalizedPhone,
+        accountPhoneNumber: resolvedAccountPhone,
+        phoneNumber: resolvedAccountPhone,
+        paymentPhoneNumber: normalizedPaymentPhone,
         amountGhs: Number(params.amount.toFixed(2)),
-        displayName: params.displayName || profile?.displayName || void 0
+        displayName: params.displayName || profile.displayName || void 0
       },
-      customer: { email, phone: normalizedPhone }
+      customer: { email, phone: normalizedPaymentPhone }
     });
     const separator = params.callbackUrl.includes("?") ? "&" : "?";
     const authUrl = `${params.callbackUrl}${separator}reference=${encodeURIComponent(simRef)}`;
@@ -1388,9 +1396,11 @@ async function initializePaystackTransaction(params) {
       channels: params.channels || ["mobile_money", "card"],
       metadata: {
         purpose: "wallet_topup",
-        phoneNumber: normalizedPhone,
+        accountPhoneNumber: resolvedAccountPhone,
+        phoneNumber: resolvedAccountPhone,
+        paymentPhoneNumber: normalizedPaymentPhone,
         amountGhs: Number(params.amount.toFixed(2)),
-        displayName: params.displayName || profile?.displayName || void 0
+        displayName: params.displayName || profile.displayName || void 0
       }
     })
   });
@@ -1418,24 +1428,50 @@ function isPaystackSignatureValid(rawBody, signature) {
 }
 function settlePaystackTransaction(transaction) {
   const metadata = parseMetadata(transaction.metadata);
-  const rawPhone = metadata.phoneNumber || transaction.customer?.phone || "";
-  const phoneNumber = normalizeGhanaPhoneNumber(String(rawPhone));
+  const rawAccountPhone = metadata.accountPhoneNumber || metadata.phoneNumber || transaction.customer?.phone || "";
+  const rawPaymentPhone = metadata.paymentPhoneNumber || transaction.customer?.phone || rawAccountPhone;
+  const accountPhone = normalizeGhanaPhoneNumber(String(rawAccountPhone));
+  const paymentPhone = normalizeGhanaPhoneNumber(String(rawPaymentPhone));
   const amountGhs = Number(transaction.amount) / 100;
   const expectedAmount = Number(metadata.amountGhs);
   if (transaction.status !== "success") throw new Error(`Payment is not successful. Current status: ${transaction.status || "unknown"}.`);
   if (transaction.currency !== "GHS") throw new Error("Payment currency mismatch. Expected GHS.");
-  if (!/^\+233\d{9}$/.test(phoneNumber)) throw new Error("The Paystack transaction does not contain a valid Ghana phone number.");
+  if (!/^\+233\d{9}$/.test(accountPhone)) throw new Error("The payment transaction does not contain a valid Ghana phone number.");
   if (Number.isFinite(expectedAmount) && expectedAmount > 0 && Math.round(expectedAmount * 100) !== Number(transaction.amount)) {
     throw new Error("Payment amount mismatch. Wallet was not credited.");
   }
-  const existingUser = getUserProfile(phoneNumber);
-  const existingTransaction = existingUser?.transactions?.find((item) => item.reference === transaction.reference);
+  const existingUser = getUserProfile(accountPhone) || findUserByAccountOrPaymentPhone(paymentPhone);
+  if (!existingUser) {
+    throw new Error("No registered Wilpower account matches this payment. Please contact support with your payment reference.");
+  }
+  const existingTransaction = existingUser.transactions?.find((item) => item.reference === transaction.reference);
   if (existingTransaction) {
-    return { success: true, alreadyCredited: true, reference: transaction.reference, wallet: getUserWallet(phoneNumber), user: existingUser };
+    return {
+      success: true,
+      alreadyCredited: true,
+      reference: transaction.reference,
+      wallet: getUserWallet(existingUser.phoneNumber),
+      user: existingUser
+    };
   }
   const provider = transaction.channel === "card" ? "CARD" : "MOMO";
-  const user = creditUserWallet(phoneNumber, amountGhs, `Paystack wallet top-up (${transaction.channel || "payment"})`, transaction.reference, provider);
-  return { success: true, alreadyCredited: false, reference: transaction.reference, wallet: getUserWallet(phoneNumber), user };
+  const channelLabel = transaction.channel === "card" ? "Card" : "Mobile Money";
+  const paidFromNote = paymentPhone && paymentPhone !== existingUser.phoneNumber ? ` via ${paymentPhone}` : "";
+  const user = creditUserWallet(
+    existingUser.phoneNumber,
+    amountGhs,
+    `Wallet top-up (${channelLabel}${paidFromNote})`,
+    transaction.reference,
+    provider,
+    existingUser.phoneNumber
+  );
+  return {
+    success: true,
+    alreadyCredited: false,
+    reference: transaction.reference,
+    wallet: getUserWallet(existingUser.phoneNumber),
+    user
+  };
 }
 
 // server/admin.ts
@@ -3652,11 +3688,25 @@ app.get("/api/admin/overview", requireAdmin, (req, res) => {
     (u) => (u.transactions || []).filter((t) => t.type === "CHARGE_SETTLEMENT").map((t) => ({
       id: t.id,
       timestamp: t.timestamp,
-      driverName: u.displayName || "Wilpower Driver",
+      driverName: u.displayName || u.phoneNumber,
       driverPhone: u.phoneNumber,
       kwhDelivered: extractTransactionKwh(t),
       amountGhs: Number(t.amount || 0),
       stationName: t.stationName || "Greenwood Event Center",
+      reference: t.reference,
+      description: t.description
+    }))
+  ).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  const recentPaymentHistory = allUsers.flatMap(
+    (u) => (u.transactions || []).filter((t) => t.type === "TOPUP").map((t) => ({
+      id: t.id,
+      timestamp: t.timestamp,
+      driverName: u.displayName || u.phoneNumber,
+      driverPhone: u.phoneNumber,
+      paymentPhoneNumber: u.paymentPhoneNumber || u.phoneNumber,
+      amountGhs: Number(t.amount || 0),
+      provider: t.provider || "MOMO",
+      status: t.status || "SUCCESS",
       reference: t.reference,
       description: t.description
     }))
@@ -3666,6 +3716,9 @@ app.get("/api/admin/overview", requireAdmin, (req, res) => {
   );
   const totalRevenueGhs = Number(
     recentChargingHistory.reduce((sum, item) => sum + item.amountGhs, 0).toFixed(2)
+  );
+  const totalTopupsGhs = Number(
+    recentPaymentHistory.reduce((sum, item) => sum + item.amountGhs, 0).toFixed(2)
   );
   res.json({
     generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -3682,9 +3735,12 @@ app.get("/api/admin/overview", requireAdmin, (req, res) => {
     energy: {
       totalKwhDispensed,
       totalCompletedSessions: recentChargingHistory.length,
-      totalRevenueGhs
+      totalRevenueGhs,
+      totalTopupsGhs,
+      totalPaymentsCount: recentPaymentHistory.length
     },
     recentChargingHistory: recentChargingHistory.slice(0, 15),
+    recentPaymentHistory: recentPaymentHistory.slice(0, 15),
     sessions: {
       active: activeSessions,
       currentCost: sessionCost,
@@ -3734,12 +3790,16 @@ app.get("/api/admin/customers", requireAdmin, (_req, res) => {
   const customers = getAllUsers().map((u) => {
     const txs = Array.isArray(u.transactions) ? u.transactions : [];
     const chargingTxs = txs.filter((t) => t.type === "CHARGE_SETTLEMENT");
+    const paymentTxs = txs.filter((t) => t.type === "TOPUP");
     const totalSpentGhs = chargingTxs.reduce((sum, t) => sum + Number(t.amount || 0), 0);
+    const totalTopupsGhs = paymentTxs.reduce((sum, t) => sum + Number(t.amount || 0), 0);
     const totalKwhCharged = chargingTxs.reduce((sum, t) => sum + extractTransactionKwh(t), 0);
     return {
       ...u,
       chargingCount: chargingTxs.length,
+      paymentCount: paymentTxs.length,
       totalSpentGhs: Number(totalSpentGhs.toFixed(2)),
+      totalTopupsGhs: Number(totalTopupsGhs.toFixed(2)),
       totalKwhCharged: Number(totalKwhCharged.toFixed(2)),
       transactions: txs
     };
@@ -4163,7 +4223,7 @@ app.post("/api/wallet/momo-confirm", (req, res) => {
 });
 app.post("/api/wallet/paystack-initialize", async (req, res) => {
   try {
-    const { amount, phone, email, displayName, channels } = req.body || {};
+    const { amount, phone, paymentPhone, accountPhone, email, displayName, channels } = req.body || {};
     const targetPhone = typeof phone === "string" ? phone.trim() : "";
     if (!targetPhone) {
       res.status(400).json({ error: "Registered phone number is required" });
@@ -4179,7 +4239,8 @@ app.post("/api/wallet/paystack-initialize", async (req, res) => {
     const callbackUrl = process.env.PAYSTACK_CALLBACK_URL || `${configuredBaseUrl || requestOrigin}/payments/paystack/callback`;
     const checkout = await initializePaystackTransaction({
       amount: numAmount,
-      phoneNumber: targetPhone,
+      phoneNumber: typeof paymentPhone === "string" && paymentPhone.trim() || targetPhone,
+      accountPhoneNumber: typeof accountPhone === "string" && accountPhone.trim() || targetPhone,
       email,
       displayName,
       callbackUrl,
@@ -4883,6 +4944,7 @@ app.put("/api/user/profile", (req, res) => {
   const allowedUpdates = {
     displayName: typeof req.body.displayName === "string" ? req.body.displayName.trim().slice(0, 120) : void 0,
     email: typeof req.body.email === "string" ? req.body.email.trim().slice(0, 160) : void 0,
+    paymentPhoneNumber: typeof req.body.paymentPhoneNumber === "string" && req.body.paymentPhoneNumber.trim() ? normalizeGhanaPhoneNumber(req.body.paymentPhoneNumber.trim()) : void 0,
     avatarUrl: typeof req.body.avatarUrl === "string" ? req.body.avatarUrl.slice(0, 45e4) : void 0,
     ghanaCardId: typeof req.body.ghanaCardId === "string" ? req.body.ghanaCardId.trim().slice(0, 80) : void 0,
     targetChargeLimit: Number.isFinite(Number(req.body.targetChargeLimit)) ? Math.min(100, Math.max(50, Number(req.body.targetChargeLimit))) : void 0,

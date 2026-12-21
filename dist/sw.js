@@ -1,5 +1,5 @@
-// Wilpower cache v10 includes OCPP 1.6 Edition 2 Hardware Ingress & Commissioning.
-const CACHE_NAME = 'wilpower-pwa-v12';
+// Wilpower cache v13 — crisp modal themes, teardrop EV map pin, and payment/history updates.
+const CACHE_NAME = 'wilpower-pwa-v13';
 
 const STATIC_ASSETS = [
   '/',

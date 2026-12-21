@@ -46,6 +46,7 @@ function normalizePhone(value: string) {
 export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
   const [mode, setMode] = useState<AuthMode>('login');
   const [phone, setPhone] = useState('');
+  const [paymentPhone, setPaymentPhone] = useState('');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [vehicleName, setVehicleName] = useState('');
@@ -145,6 +146,7 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
             ? {
                 displayName: fullName.trim(),
                 email: email.trim(),
+                paymentPhoneNumber: paymentPhone.trim() ? normalizePhone(paymentPhone) : normalizedPhone,
                 vehicleName: vehicleName.trim() || undefined,
                 batteryCapacityKwh:
                   batteryCapacity.trim() && Number.isFinite(parseFloat(batteryCapacity)) && parseFloat(batteryCapacity) > 0
@@ -257,6 +259,20 @@ export const WillPowerAuth: React.FC<WillPowerAuthProps> = ({ onVerified }) => {
 
             {mode === 'signup' && (
               <>
+                <label className="wp-field">
+                  <span>Payment Mobile Money number <em>optional</em></span>
+                  <span className="wp-input-wrap">
+                    <span className="wp-country">GH <small>+233</small></span>
+                    <WalletCards size={17} aria-hidden="true" />
+                    <input
+                      value={paymentPhone}
+                      onChange={(event) => setPaymentPhone(event.target.value)}
+                      placeholder="Same as mobile number if left blank"
+                      type="tel"
+                      autoComplete="tel"
+                    />
+                  </span>
+                </label>
                 <div className="wp-field">
                   <span>Your vehicle</span>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

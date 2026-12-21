@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import {
   creditUserWallet,
+  findUserByAccountOrPaymentPhone,
   getUserProfile,
   getUserWallet,
   normalizeGhanaPhoneNumber,
@@ -66,18 +67,27 @@ const SANDBOX_PAYSTACK_TX = new Map<string, PaystackTransaction>();
 export async function initializePaystackTransaction(params: {
   amount: number;
   phoneNumber: string;
+  accountPhoneNumber?: string;
   email?: string;
   displayName?: string;
   callbackUrl: string;
   channels?: string[];
 }) {
-  const normalizedPhone = normalizeGhanaPhoneNumber(params.phoneNumber);
+  const normalizedPaymentPhone = normalizeGhanaPhoneNumber(params.phoneNumber);
+  const normalizedAccountPhone = normalizeGhanaPhoneNumber(params.accountPhoneNumber || params.phoneNumber);
   const amountInPesewas = Math.round(params.amount * 100);
   if (!Number.isFinite(amountInPesewas) || amountInPesewas <= 0) throw new Error('Invalid payment amount.');
 
-  const profile = getUserProfile(normalizedPhone);
-  const email = params.email || profile?.email || `${normalizedPhone.replace(/\D/g, '')}@chargelink.com.gh`;
-  const reference = `CHG-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  const profile =
+    getUserProfile(normalizedAccountPhone) ||
+    findUserByAccountOrPaymentPhone(normalizedPaymentPhone);
+  if (!profile) {
+    throw new Error('No registered Wilpower account found. Please sign in with your registered account first.');
+  }
+
+  const resolvedAccountPhone = profile.phoneNumber;
+  const email = params.email || profile.email || `${resolvedAccountPhone.replace(/\D/g, '')}@wilpowerevhub.com`;
+  const reference = `WP-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
 
   if (!secretKey()) {
     const simRef = `SIM-${reference}`;
@@ -89,11 +99,13 @@ export async function initializePaystackTransaction(params: {
       channel: 'mobile_money',
       metadata: {
         purpose: 'wallet_topup',
-        phoneNumber: normalizedPhone,
+        accountPhoneNumber: resolvedAccountPhone,
+        phoneNumber: resolvedAccountPhone,
+        paymentPhoneNumber: normalizedPaymentPhone,
         amountGhs: Number(params.amount.toFixed(2)),
-        displayName: params.displayName || profile?.displayName || undefined,
+        displayName: params.displayName || profile.displayName || undefined,
       },
-      customer: { email, phone: normalizedPhone },
+      customer: { email, phone: normalizedPaymentPhone },
     });
     const separator = params.callbackUrl.includes('?') ? '&' : '?';
     const authUrl = `${params.callbackUrl}${separator}reference=${encodeURIComponent(simRef)}`;
@@ -120,9 +132,11 @@ export async function initializePaystackTransaction(params: {
       channels: params.channels || ['mobile_money', 'card'],
       metadata: {
         purpose: 'wallet_topup',
-        phoneNumber: normalizedPhone,
+        accountPhoneNumber: resolvedAccountPhone,
+        phoneNumber: resolvedAccountPhone,
+        paymentPhoneNumber: normalizedPaymentPhone,
         amountGhs: Number(params.amount.toFixed(2)),
-        displayName: params.displayName || profile?.displayName || undefined,
+        displayName: params.displayName || profile.displayName || undefined,
       },
     }),
   });
@@ -155,25 +169,54 @@ export function isPaystackSignatureValid(rawBody: Buffer | string, signature: st
 /** Fulfil a successful transaction once using the Paystack reference as the idempotency key. */
 export function settlePaystackTransaction(transaction: PaystackTransaction) {
   const metadata = parseMetadata(transaction.metadata);
-  const rawPhone = metadata.phoneNumber || transaction.customer?.phone || '';
-  const phoneNumber = normalizeGhanaPhoneNumber(String(rawPhone));
+  const rawAccountPhone = metadata.accountPhoneNumber || metadata.phoneNumber || transaction.customer?.phone || '';
+  const rawPaymentPhone = metadata.paymentPhoneNumber || transaction.customer?.phone || rawAccountPhone;
+  const accountPhone = normalizeGhanaPhoneNumber(String(rawAccountPhone));
+  const paymentPhone = normalizeGhanaPhoneNumber(String(rawPaymentPhone));
   const amountGhs = Number(transaction.amount) / 100;
   const expectedAmount = Number(metadata.amountGhs);
 
   if (transaction.status !== 'success') throw new Error(`Payment is not successful. Current status: ${transaction.status || 'unknown'}.`);
   if (transaction.currency !== 'GHS') throw new Error('Payment currency mismatch. Expected GHS.');
-  if (!/^\+233\d{9}$/.test(phoneNumber)) throw new Error('The Paystack transaction does not contain a valid Ghana phone number.');
+  if (!/^\+233\d{9}$/.test(accountPhone)) throw new Error('The payment transaction does not contain a valid Ghana phone number.');
   if (Number.isFinite(expectedAmount) && expectedAmount > 0 && Math.round(expectedAmount * 100) !== Number(transaction.amount)) {
     throw new Error('Payment amount mismatch. Wallet was not credited.');
   }
 
-  const existingUser = getUserProfile(phoneNumber);
-  const existingTransaction = existingUser?.transactions?.find((item) => item.reference === transaction.reference);
+  const existingUser =
+    getUserProfile(accountPhone) ||
+    findUserByAccountOrPaymentPhone(paymentPhone);
+  if (!existingUser) {
+    throw new Error('No registered Wilpower account matches this payment. Please contact support with your payment reference.');
+  }
+
+  const existingTransaction = existingUser.transactions?.find((item) => item.reference === transaction.reference);
   if (existingTransaction) {
-    return { success: true, alreadyCredited: true, reference: transaction.reference, wallet: getUserWallet(phoneNumber), user: existingUser };
+    return {
+      success: true,
+      alreadyCredited: true,
+      reference: transaction.reference,
+      wallet: getUserWallet(existingUser.phoneNumber),
+      user: existingUser,
+    };
   }
 
   const provider = transaction.channel === 'card' ? 'CARD' : 'MOMO';
-  const user = creditUserWallet(phoneNumber, amountGhs, `Paystack wallet top-up (${transaction.channel || 'payment'})`, transaction.reference, provider);
-  return { success: true, alreadyCredited: false, reference: transaction.reference, wallet: getUserWallet(phoneNumber), user };
+  const channelLabel = transaction.channel === 'card' ? 'Card' : 'Mobile Money';
+  const paidFromNote = paymentPhone && paymentPhone !== existingUser.phoneNumber ? ` via ${paymentPhone}` : '';
+  const user = creditUserWallet(
+    existingUser.phoneNumber,
+    amountGhs,
+    `Wallet top-up (${channelLabel}${paidFromNote})`,
+    transaction.reference,
+    provider,
+    existingUser.phoneNumber
+  );
+  return {
+    success: true,
+    alreadyCredited: false,
+    reference: transaction.reference,
+    wallet: getUserWallet(existingUser.phoneNumber),
+    user,
+  };
 }

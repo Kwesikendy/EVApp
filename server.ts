@@ -832,11 +832,30 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
         .map((t) => ({
           id: t.id,
           timestamp: t.timestamp,
-          driverName: u.displayName || 'Wilpower Driver',
+          driverName: u.displayName || u.phoneNumber,
           driverPhone: u.phoneNumber,
           kwhDelivered: extractTransactionKwh(t),
           amountGhs: Number(t.amount || 0),
           stationName: t.stationName || 'Greenwood Event Center',
+          reference: t.reference,
+          description: t.description,
+        }))
+    )
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+  const recentPaymentHistory = allUsers
+    .flatMap((u) =>
+      (u.transactions || [])
+        .filter((t) => t.type === 'TOPUP')
+        .map((t) => ({
+          id: t.id,
+          timestamp: t.timestamp,
+          driverName: u.displayName || u.phoneNumber,
+          driverPhone: u.phoneNumber,
+          paymentPhoneNumber: u.paymentPhoneNumber || u.phoneNumber,
+          amountGhs: Number(t.amount || 0),
+          provider: t.provider || 'MOMO',
+          status: t.status || 'SUCCESS',
           reference: t.reference,
           description: t.description,
         }))
@@ -851,6 +870,9 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
   );
   const totalRevenueGhs = Number(
     recentChargingHistory.reduce((sum, item) => sum + item.amountGhs, 0).toFixed(2)
+  );
+  const totalTopupsGhs = Number(
+    recentPaymentHistory.reduce((sum, item) => sum + item.amountGhs, 0).toFixed(2)
   );
 
   res.json({
@@ -869,8 +891,11 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
       totalKwhDispensed,
       totalCompletedSessions: recentChargingHistory.length,
       totalRevenueGhs,
+      totalTopupsGhs,
+      totalPaymentsCount: recentPaymentHistory.length,
     },
     recentChargingHistory: recentChargingHistory.slice(0, 15),
+    recentPaymentHistory: recentPaymentHistory.slice(0, 15),
     sessions: {
       active: activeSessions,
       currentCost: sessionCost,
@@ -924,12 +949,16 @@ app.get('/api/admin/customers', requireAdmin, (_req, res) => {
   const customers = getAllUsers().map((u) => {
     const txs = Array.isArray(u.transactions) ? u.transactions : [];
     const chargingTxs = txs.filter((t) => t.type === 'CHARGE_SETTLEMENT');
+    const paymentTxs = txs.filter((t) => t.type === 'TOPUP');
     const totalSpentGhs = chargingTxs.reduce((sum, t) => sum + Number(t.amount || 0), 0);
+    const totalTopupsGhs = paymentTxs.reduce((sum, t) => sum + Number(t.amount || 0), 0);
     const totalKwhCharged = chargingTxs.reduce((sum, t) => sum + extractTransactionKwh(t), 0);
     return {
       ...u,
       chargingCount: chargingTxs.length,
+      paymentCount: paymentTxs.length,
       totalSpentGhs: Number(totalSpentGhs.toFixed(2)),
+      totalTopupsGhs: Number(totalTopupsGhs.toFixed(2)),
       totalKwhCharged: Number(totalKwhCharged.toFixed(2)),
       transactions: txs,
     };
@@ -1436,7 +1465,7 @@ app.post('/api/wallet/momo-confirm', (req, res) => {
 // Paystack hosted checkout initialization. The secret key never reaches the browser.
 app.post('/api/wallet/paystack-initialize', async (req, res) => {
   try {
-    const { amount, phone, email, displayName, channels } = req.body || {};
+    const { amount, phone, paymentPhone, accountPhone, email, displayName, channels } = req.body || {};
     const targetPhone = typeof phone === 'string' ? phone.trim() : '';
   if (!targetPhone) {
     res.status(400).json({ error: 'Registered phone number is required' });
@@ -1454,7 +1483,8 @@ app.post('/api/wallet/paystack-initialize', async (req, res) => {
       `${configuredBaseUrl || requestOrigin}/payments/paystack/callback`;
     const checkout = await initializePaystackTransaction({
       amount: numAmount,
-      phoneNumber: targetPhone,
+      phoneNumber: (typeof paymentPhone === 'string' && paymentPhone.trim()) || targetPhone,
+      accountPhoneNumber: (typeof accountPhone === 'string' && accountPhone.trim()) || targetPhone,
       email,
       displayName,
       callbackUrl,
@@ -2277,6 +2307,10 @@ app.put('/api/user/profile', (req, res) => {
         ? req.body.displayName.trim().slice(0, 120)
         : undefined,
     email: typeof req.body.email === 'string' ? req.body.email.trim().slice(0, 160) : undefined,
+    paymentPhoneNumber:
+      typeof req.body.paymentPhoneNumber === 'string' && req.body.paymentPhoneNumber.trim()
+        ? normalizeGhanaPhoneNumber(req.body.paymentPhoneNumber.trim())
+        : undefined,
     avatarUrl:
       typeof req.body.avatarUrl === 'string' ? req.body.avatarUrl.slice(0, 450_000) : undefined,
     ghanaCardId:
