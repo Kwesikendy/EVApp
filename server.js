@@ -4,8 +4,8 @@ import { createRequire } from 'module'; const require = createRequire(import.met
 import "dotenv/config";
 import http from "http";
 import express from "express";
-import path4 from "path";
-import fs4 from "fs";
+import path5 from "path";
+import fs5 from "fs";
 
 // server/auth.ts
 import { Pool } from "pg";
@@ -932,22 +932,15 @@ function handleMomoWebhook(payload) {
   return { success: false, message: `Payment status ${status} does not require crediting.` };
 }
 
-// server/support.ts
+// server/chargingLedger.ts
 import fs2 from "fs";
 import os2 from "os";
 import path2 from "path";
 import { Pool as Pool2 } from "pg";
 import mysql2 from "mysql2/promise";
-var VALID_CATEGORIES = [
-  "Charging Issue",
-  "Wallet & Payment",
-  "Account & App",
-  "Station Hardware",
-  "General Inquiry"
-];
 var DATA_DIR2 = process.env.VERCEL ? path2.join("/tmp", "xcharge-data") : process.cwd().includes("hbuilds") ? path2.join(os2.homedir(), ".wilpower-data") : path2.join(process.cwd(), "data");
-var TICKETS_FILE = path2.join(DATA_DIR2, "support-tickets.json");
-var TICKETS_DB = /* @__PURE__ */ new Map();
+var LEDGER_FILE = path2.join(DATA_DIR2, "charging-ledger.json");
+var CHARGING_RECORDS = /* @__PURE__ */ new Map();
 function cleanEnv2(val) {
   return (val || "").replace(/^["']|["']$/g, "").trim();
 }
@@ -991,20 +984,510 @@ function ensurePgPool2() {
   if (!pgPool2) {
     pgPool2 = new Pool2({
       connectionString: url,
-      ssl: url.includes("localhost") || url.includes("127.0.0.1") ? false : { rejectUnauthorized: false },
-      max: 4,
-      idleTimeoutMillis: 3e4
-    });
-    pgPool2.on("error", (err) => {
-      console.error("[Wilpower Support DB] Postgres pool error:", err.message);
+      ssl: url.includes("localhost") || url.includes("127.0.0.1") ? false : { rejectUnauthorized: false }
     });
   }
   return pgPool2;
 }
+function loadFromDisk() {
+  try {
+    if (!fs2.existsSync(LEDGER_FILE)) return;
+    const raw = fs2.readFileSync(LEDGER_FILE, "utf-8");
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const rec of parsed) {
+        if (rec && rec.id) {
+          CHARGING_RECORDS.set(rec.id, rec);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("[Charging Ledger] Disk load warning:", err?.message || err);
+  }
+}
+function saveToDisk() {
+  try {
+    if (!fs2.existsSync(DATA_DIR2)) {
+      fs2.mkdirSync(DATA_DIR2, { recursive: true });
+    }
+    const list = Array.from(CHARGING_RECORDS.values()).sort(
+      (a, b) => new Date(b.endedAt).getTime() - new Date(a.endedAt).getTime()
+    );
+    const tmp = `${LEDGER_FILE}.tmp`;
+    fs2.writeFileSync(tmp, JSON.stringify(list, null, 2), "utf-8");
+    fs2.renameSync(tmp, LEDGER_FILE);
+  } catch (err) {
+    console.warn("[Charging Ledger] Disk save warning:", err?.message || err);
+  }
+}
+function persistRecordToCloud(rec) {
+  if (mysqlReady2 && mysqlPool2) {
+    const pool = mysqlPool2;
+    void pool.query(
+      `INSERT INTO wilpower_charging_records (id, data)
+         VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = CURRENT_TIMESTAMP`,
+      [rec.id, JSON.stringify(rec)]
+    ).catch((err) => {
+      console.error("[Charging Ledger] MySQL upsert failed:", err?.message || err);
+    });
+    return;
+  }
+  if (pgReady2 && pgPool2) {
+    const pool = pgPool2;
+    void pool.query(
+      `INSERT INTO wilpower_charging_records (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+      [rec.id, JSON.stringify(rec)]
+    ).catch((err) => {
+      console.error("[Charging Ledger] Postgres upsert failed:", err?.message || err);
+    });
+  }
+}
+loadFromDisk();
+async function initChargingLedgerStore(existingUsers = []) {
+  const mPool = ensureMysqlPool2();
+  if (mPool) {
+    try {
+      await mPool.query(`
+        CREATE TABLE IF NOT EXISTS wilpower_charging_records (
+          id VARCHAR(128) PRIMARY KEY,
+          data LONGTEXT NOT NULL,
+          updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+      `);
+      const [rows] = await mPool.query("SELECT id, data FROM wilpower_charging_records");
+      let loaded = 0;
+      for (const row of rows || []) {
+        const rec = typeof row.data === "string" ? JSON.parse(row.data) : row.data;
+        if (rec && rec.id) {
+          CHARGING_RECORDS.set(rec.id, rec);
+          loaded++;
+        }
+      }
+      mysqlReady2 = true;
+      if (retryTimer) {
+        clearInterval(retryTimer);
+        retryTimer = null;
+      }
+      console.log(`[Charging Ledger] Connected to MySQL (${loaded} charging revenue records loaded).`);
+    } catch (err) {
+      console.warn("[Charging Ledger] MySQL init failed (using disk fallback):", err?.message || err);
+      try {
+        await mPool.end();
+      } catch {
+      }
+      mysqlPool2 = null;
+      if (!retryTimer) {
+        retryTimer = setInterval(() => {
+          if (!mysqlReady2 && !pgReady2) {
+            void initChargingLedgerStore();
+          }
+        }, 3e4);
+      }
+    }
+  } else {
+    const pPool = ensurePgPool2();
+    if (pPool) {
+      try {
+        await pPool.query(`
+          CREATE TABLE IF NOT EXISTS wilpower_charging_records (
+            id TEXT PRIMARY KEY,
+            data JSONB NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `);
+        const res = await pPool.query("SELECT id, data FROM wilpower_charging_records");
+        for (const row of res.rows) {
+          const rec = row.data;
+          if (rec && rec.id) {
+            CHARGING_RECORDS.set(rec.id, rec);
+          }
+        }
+        pgReady2 = true;
+      } catch (err) {
+        console.warn("[Charging Ledger] Postgres init failed:", err?.message || err);
+      }
+    }
+  }
+  if (existingUsers.length > 0) {
+    let added = 0;
+    for (const u of existingUsers) {
+      for (const tx of u.transactions || []) {
+        if (tx.type !== "CHARGE_SETTLEMENT") continue;
+        const stableId = `tx-${tx.reference || tx.id}`;
+        if (CHARGING_RECORDS.has(stableId)) continue;
+        const duplicate = Array.from(CHARGING_RECORDS.values()).some(
+          (r) => tx.reference && r.reference === tx.reference || r.id === tx.id
+        );
+        if (duplicate) continue;
+        const kwh = extractTransactionKwh(tx);
+        const amount = Number(tx.amount || 0);
+        const rec = {
+          id: stableId,
+          sessionId: tx.reference || tx.id,
+          reference: tx.reference || tx.id,
+          stationId: tx.stationName?.includes("Station 2") ? "CL-KSI-002" : "CL-KSI-001",
+          stationName: tx.stationName || "Greenwood Event Center Station 1",
+          connectorId: 1,
+          connectorLabel: "Outlet A",
+          source: "APP_WALLET",
+          driverName: u.displayName || u.phoneNumber,
+          driverPhone: u.phoneNumber,
+          kwhDelivered: Number(kwh.toFixed(3)),
+          tariffPerKwh: kwh > 0 ? Number((amount / kwh).toFixed(2)) : 5,
+          amountGhs: Number(amount.toFixed(2)),
+          heldAmountGhs: Number(amount.toFixed(2)),
+          refundedAmountGhs: 0,
+          stopReason: "Remote",
+          startedAt: tx.timestamp,
+          endedAt: tx.timestamp
+        };
+        CHARGING_RECORDS.set(rec.id, rec);
+        persistRecordToCloud(rec);
+        added++;
+      }
+    }
+    if (added > 0) {
+      saveToDisk();
+    }
+  }
+}
+function recordCompletedChargingSession(params) {
+  const { session, actualCost, refundedAmount, driverName } = params;
+  if ((session.kwhDelivered || 0) <= 0 && actualCost <= 0) {
+    return null;
+  }
+  const id = `chg-${session.sessionId}`;
+  if (CHARGING_RECORDS.has(id)) {
+    return CHARGING_RECORDS.get(id);
+  }
+  const source = session.isFleetSession ? "FLEET" : session.driverPhone ? "APP_WALLET" : "HARDWARE_LOCAL";
+  const endedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const startedAt = session.startTime ? new Date(session.startTime).toISOString() : endedAt;
+  const reference = `STMT-${session.sessionId}`;
+  const rec = {
+    id,
+    sessionId: session.sessionId,
+    transactionId: session.transactionId,
+    reference,
+    stationId: session.stationId || "CL-KSI-001",
+    stationName: session.stationName || "Greenwood Event Center Station 1",
+    connectorId: session.connectorId || 1,
+    connectorLabel: session.connectorLabel || (session.connectorId === 2 ? "Outlet B" : "Outlet A"),
+    source,
+    driverName: driverName || (source === "HARDWARE_LOCAL" ? `Direct Charger (${session.idTag || "RFID"})` : source === "FLEET" ? `Fleet (${session.fleetVin || "Vehicle"})` : session.driverPhone || "Driver"),
+    driverPhone: session.driverPhone ? normalizeGhanaPhoneNumber(session.driverPhone) : "",
+    idTag: session.idTag,
+    kwhDelivered: Number((session.kwhDelivered || 0).toFixed(3)),
+    tariffPerKwh: Number((session.tariffPerKwh || 5).toFixed(2)),
+    amountGhs: Number(Math.max(0, actualCost).toFixed(2)),
+    heldAmountGhs: Number(Math.max(0, session.preauthHoldAmount || 0).toFixed(2)),
+    refundedAmountGhs: Number(Math.max(0, refundedAmount || 0).toFixed(2)),
+    stopReason: String(session.stopReason || "Remote"),
+    startedAt,
+    endedAt
+  };
+  CHARGING_RECORDS.set(rec.id, rec);
+  saveToDisk();
+  persistRecordToCloud(rec);
+  return rec;
+}
+function getAllChargingRecords() {
+  return Array.from(CHARGING_RECORDS.values()).sort(
+    (a, b) => new Date(b.endedAt).getTime() - new Date(a.endedAt).getTime()
+  );
+}
+function getPeriodStartMs(period, nowMs) {
+  const now = new Date(nowMs);
+  if (period === "today") {
+    return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  }
+  if (period === "7d") {
+    return nowMs - 7 * 24 * 60 * 60 * 1e3;
+  }
+  if (period === "30d") {
+    return nowMs - 30 * 24 * 60 * 60 * 1e3;
+  }
+  return 0;
+}
+function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all") {
+  const nowMs = Date.now();
+  const todayStartMs = getPeriodStartMs("today", nowMs);
+  const weekStartMs = getPeriodStartMs("7d", nowMs);
+  const monthStartMs = getPeriodStartMs("30d", nowMs);
+  const selectedStartMs = getPeriodStartMs(period, nowMs);
+  const recordsMap = /* @__PURE__ */ new Map();
+  for (const r of getAllChargingRecords()) {
+    recordsMap.set(r.id, r);
+  }
+  for (const u of allUsers) {
+    for (const tx of u.transactions || []) {
+      if (tx.type !== "CHARGE_SETTLEMENT") continue;
+      const already = Array.from(recordsMap.values()).some(
+        (r) => r.id === `tx-${tx.reference || tx.id}` || tx.reference && r.reference === tx.reference || tx.reference && r.sessionId && tx.reference.includes(r.sessionId)
+      );
+      if (already) continue;
+      const kwh = extractTransactionKwh(tx);
+      const amt = Number(tx.amount || 0);
+      const id = `tx-${tx.reference || tx.id}`;
+      recordsMap.set(id, {
+        id,
+        sessionId: tx.reference || tx.id,
+        reference: tx.reference || tx.id,
+        stationId: tx.stationName?.includes("Station 2") ? "CL-KSI-002" : "CL-KSI-001",
+        stationName: tx.stationName || "Greenwood Event Center Station 1",
+        connectorId: 1,
+        connectorLabel: "Outlet A",
+        source: "APP_WALLET",
+        driverName: u.displayName || u.phoneNumber,
+        driverPhone: u.phoneNumber,
+        kwhDelivered: Number(kwh.toFixed(3)),
+        tariffPerKwh: kwh > 0 ? Number((amt / kwh).toFixed(2)) : 5,
+        amountGhs: Number(amt.toFixed(2)),
+        heldAmountGhs: Number(amt.toFixed(2)),
+        refundedAmountGhs: 0,
+        stopReason: "Remote",
+        startedAt: tx.timestamp,
+        endedAt: tx.timestamp
+      });
+    }
+  }
+  const allRecords = Array.from(recordsMap.values()).sort(
+    (a, b) => new Date(b.endedAt).getTime() - new Date(a.endedAt).getTime()
+  );
+  const filterByStart = (startMs) => startMs === 0 ? allRecords : allRecords.filter((r) => new Date(r.endedAt).getTime() >= startMs);
+  const summarize = (list) => {
+    const revenueGhs = Number(list.reduce((s, r) => s + r.amountGhs, 0).toFixed(2));
+    const kwhDelivered = Number(list.reduce((s, r) => s + r.kwhDelivered, 0).toFixed(2));
+    const sessions = list.length;
+    return {
+      revenueGhs,
+      kwhDelivered,
+      sessions,
+      avgRevenueGhs: sessions > 0 ? Number((revenueGhs / sessions).toFixed(2)) : 0,
+      avgKwh: sessions > 0 ? Number((kwhDelivered / sessions).toFixed(2)) : 0
+    };
+  };
+  const periodRecords = filterByStart(selectedStartMs);
+  const allTimeSummary = summarize(allRecords);
+  const periodSummary = summarize(periodRecords);
+  const todaySummary = summarize(filterByStart(todayStartMs));
+  const weekSummary = summarize(filterByStart(weekStartMs));
+  const monthSummary = summarize(filterByStart(monthStartMs));
+  let totalWalletDepositsGhs = 0;
+  let periodWalletDepositsGhs = 0;
+  let totalDepositsCount = 0;
+  let totalCustomerAvailableGhs = 0;
+  let totalCustomerHeldGhs = 0;
+  const userNameMap = /* @__PURE__ */ new Map();
+  for (const u of allUsers) {
+    const key = normalizeGhanaPhoneNumber(u.phoneNumber);
+    userNameMap.set(key, u);
+    totalCustomerAvailableGhs += Math.max(0, Number(u.walletBalance || 0));
+    totalCustomerHeldGhs += Math.max(0, Number(u.heldEscrow || 0));
+    for (const tx of u.transactions || []) {
+      if (tx.type === "TOPUP") {
+        const amt = Number(tx.amount || 0);
+        totalWalletDepositsGhs += amt;
+        totalDepositsCount += 1;
+        if (selectedStartMs === 0 || new Date(tx.timestamp).getTime() >= selectedStartMs) {
+          periodWalletDepositsGhs += amt;
+        }
+      }
+    }
+  }
+  const liveAccruingGhs = Number(
+    activeSessions.reduce((s, ses) => s + Number(ses.accruedCost || 0), 0).toFixed(2)
+  );
+  const liveAccruingKwh = Number(
+    activeSessions.reduce((s, ses) => s + Number(ses.kwhDelivered || 0), 0).toFixed(2)
+  );
+  const stationAgg = /* @__PURE__ */ new Map();
+  for (const r of periodRecords) {
+    const key = r.stationId || "CL-KSI-001";
+    const cur = stationAgg.get(key) || {
+      stationId: key,
+      stationName: r.stationName,
+      revenueGhs: 0,
+      kwhDelivered: 0,
+      sessions: 0
+    };
+    cur.revenueGhs = Number((cur.revenueGhs + r.amountGhs).toFixed(2));
+    cur.kwhDelivered = Number((cur.kwhDelivered + r.kwhDelivered).toFixed(2));
+    cur.sessions += 1;
+    stationAgg.set(key, cur);
+  }
+  const byStation = Array.from(stationAgg.values()).sort((a, b) => b.revenueGhs - a.revenueGhs);
+  const sourceAgg = {
+    APP_WALLET: { revenueGhs: 0, kwhDelivered: 0, sessions: 0 },
+    HARDWARE_LOCAL: { revenueGhs: 0, kwhDelivered: 0, sessions: 0 },
+    FLEET: { revenueGhs: 0, kwhDelivered: 0, sessions: 0 }
+  };
+  for (const r of periodRecords) {
+    const bucket = sourceAgg[r.source] || sourceAgg.APP_WALLET;
+    bucket.revenueGhs = Number((bucket.revenueGhs + r.amountGhs).toFixed(2));
+    bucket.kwhDelivered = Number((bucket.kwhDelivered + r.kwhDelivered).toFixed(2));
+    bucket.sessions += 1;
+  }
+  const dailyMap = /* @__PURE__ */ new Map();
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(nowMs - i * 24 * 60 * 60 * 1e3);
+    const isoDay = d.toISOString().slice(0, 10);
+    const label = d.toLocaleDateString("en-GB", { month: "short", day: "numeric" });
+    dailyMap.set(isoDay, { date: isoDay, label, revenueGhs: 0, kwhDelivered: 0, sessions: 0 });
+  }
+  for (const r of allRecords) {
+    const dayKey = new Date(r.endedAt).toISOString().slice(0, 10);
+    const entry = dailyMap.get(dayKey);
+    if (entry) {
+      entry.revenueGhs = Number((entry.revenueGhs + r.amountGhs).toFixed(2));
+      entry.kwhDelivered = Number((entry.kwhDelivered + r.kwhDelivered).toFixed(2));
+      entry.sessions += 1;
+    }
+  }
+  const dailyTrend = Array.from(dailyMap.values());
+  const driverAgg = /* @__PURE__ */ new Map();
+  for (const u of allUsers) {
+    const key = normalizeGhanaPhoneNumber(u.phoneNumber);
+    const deposits = (u.transactions || []).filter((t) => t.type === "TOPUP").reduce((s, t) => s + Number(t.amount || 0), 0);
+    driverAgg.set(key, {
+      driverKey: key,
+      driverName: u.displayName || u.phoneNumber,
+      driverPhone: u.phoneNumber,
+      sessions: 0,
+      kwhDelivered: 0,
+      chargingRevenueGhs: 0,
+      walletDepositsGhs: Number(deposits.toFixed(2)),
+      walletBalanceGhs: Number((u.walletBalance || 0).toFixed(2))
+    });
+  }
+  for (const r of periodRecords) {
+    const key = r.driverPhone ? normalizeGhanaPhoneNumber(r.driverPhone) : `local:${r.idTag || "RFID"}`;
+    const existing = driverAgg.get(key) || {
+      driverKey: key,
+      driverName: r.driverName,
+      driverPhone: r.driverPhone || "Direct Charger",
+      sessions: 0,
+      kwhDelivered: 0,
+      chargingRevenueGhs: 0,
+      walletDepositsGhs: 0,
+      walletBalanceGhs: 0
+    };
+    existing.sessions += 1;
+    existing.kwhDelivered = Number((existing.kwhDelivered + r.kwhDelivered).toFixed(2));
+    existing.chargingRevenueGhs = Number((existing.chargingRevenueGhs + r.amountGhs).toFixed(2));
+    if (!existing.lastChargedAt || new Date(r.endedAt) > new Date(existing.lastChargedAt)) {
+      existing.lastChargedAt = r.endedAt;
+    }
+    driverAgg.set(key, existing);
+  }
+  const byDriver = Array.from(driverAgg.values()).filter((d) => d.chargingRevenueGhs > 0 || d.walletDepositsGhs > 0 || d.walletBalanceGhs > 0).sort((a, b) => b.chargingRevenueGhs - a.chargingRevenueGhs || b.walletDepositsGhs - a.walletDepositsGhs);
+  return {
+    generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    period,
+    summary: periodSummary,
+    windows: {
+      today: todaySummary,
+      last7Days: weekSummary,
+      last30Days: monthSummary,
+      allTime: allTimeSummary
+    },
+    reconciliation: {
+      totalChargingRevenueGhs: allTimeSummary.revenueGhs,
+      periodChargingRevenueGhs: periodSummary.revenueGhs,
+      totalWalletDepositsGhs: Number(totalWalletDepositsGhs.toFixed(2)),
+      periodWalletDepositsGhs: Number(periodWalletDepositsGhs.toFixed(2)),
+      totalDepositsCount,
+      unspentCustomerBalancesGhs: Number((totalCustomerAvailableGhs + totalCustomerHeldGhs).toFixed(2)),
+      customerAvailableGhs: Number(totalCustomerAvailableGhs.toFixed(2)),
+      customerHeldEscrowGhs: Number(totalCustomerHeldGhs.toFixed(2)),
+      liveAccruingGhs,
+      liveAccruingKwh,
+      activeSessionsCount: activeSessions.length
+    },
+    byStation,
+    bySource: sourceAgg,
+    dailyTrend,
+    byDriver,
+    records: periodRecords.slice(0, 200)
+  };
+}
+
+// server/support.ts
+import fs3 from "fs";
+import os3 from "os";
+import path3 from "path";
+import { Pool as Pool3 } from "pg";
+import mysql3 from "mysql2/promise";
+var VALID_CATEGORIES = [
+  "Charging Issue",
+  "Wallet & Payment",
+  "Account & App",
+  "Station Hardware",
+  "General Inquiry"
+];
+var DATA_DIR3 = process.env.VERCEL ? path3.join("/tmp", "xcharge-data") : process.cwd().includes("hbuilds") ? path3.join(os3.homedir(), ".wilpower-data") : path3.join(process.cwd(), "data");
+var TICKETS_FILE = path3.join(DATA_DIR3, "support-tickets.json");
+var TICKETS_DB = /* @__PURE__ */ new Map();
+function cleanEnv3(val) {
+  return (val || "").replace(/^["']|["']$/g, "").trim();
+}
+var mysqlPool3 = null;
+var mysqlReady3 = false;
+var pgPool3 = null;
+var pgReady3 = false;
+var retryTimer2 = null;
+function ensureMysqlPool3() {
+  const url = cleanEnv3(process.env.DATABASE_URL);
+  const host = cleanEnv3(process.env.MYSQL_HOST);
+  const user = cleanEnv3(process.env.MYSQL_USER);
+  const password = cleanEnv3(process.env.MYSQL_PASSWORD);
+  const database = cleanEnv3(process.env.MYSQL_DATABASE);
+  const port = Number(cleanEnv3(process.env.MYSQL_PORT) || "3306");
+  if (url && /^mysql:\/\//i.test(url)) {
+    if (!mysqlPool3) {
+      mysqlPool3 = mysql3.createPool({ uri: url, waitForConnections: true, connectionLimit: 4 });
+    }
+    return mysqlPool3;
+  }
+  if (host && user && database) {
+    if (!mysqlPool3) {
+      mysqlPool3 = mysql3.createPool({
+        host,
+        port: Number.isFinite(port) ? port : 3306,
+        user,
+        password,
+        database,
+        waitForConnections: true,
+        connectionLimit: 4
+      });
+    }
+    return mysqlPool3;
+  }
+  return null;
+}
+function ensurePgPool3() {
+  const url = cleanEnv3(process.env.DATABASE_URL);
+  if (!url || !/^postgres(ql)?:\/\//i.test(url)) return null;
+  if (!pgPool3) {
+    pgPool3 = new Pool3({
+      connectionString: url,
+      ssl: url.includes("localhost") || url.includes("127.0.0.1") ? false : { rejectUnauthorized: false },
+      max: 4,
+      idleTimeoutMillis: 3e4
+    });
+    pgPool3.on("error", (err) => {
+      console.error("[Wilpower Support DB] Postgres pool error:", err.message);
+    });
+  }
+  return pgPool3;
+}
 function loadTicketsFromDisk() {
   try {
-    if (!fs2.existsSync(TICKETS_FILE)) return;
-    const raw = fs2.readFileSync(TICKETS_FILE, "utf-8");
+    if (!fs3.existsSync(TICKETS_FILE)) return;
+    const raw = fs3.readFileSync(TICKETS_FILE, "utf-8");
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
       for (const item of parsed) {
@@ -1020,18 +1503,18 @@ function loadTicketsFromDisk() {
 loadTicketsFromDisk();
 function saveTicketsToDisk() {
   try {
-    if (!fs2.existsSync(DATA_DIR2)) {
-      fs2.mkdirSync(DATA_DIR2, { recursive: true });
+    if (!fs3.existsSync(DATA_DIR3)) {
+      fs3.mkdirSync(DATA_DIR3, { recursive: true });
     }
     const list = Array.from(TICKETS_DB.values());
-    fs2.writeFileSync(TICKETS_FILE, JSON.stringify(list, null, 2), "utf-8");
+    fs3.writeFileSync(TICKETS_FILE, JSON.stringify(list, null, 2), "utf-8");
   } catch (err) {
     console.error("[Wilpower Support DB] Failed to persist local tickets:", err?.message || err);
   }
 }
 function syncTicketToCloudDb(ticket) {
-  if (mysqlReady2 && mysqlPool2) {
-    const pool = mysqlPool2;
+  if (mysqlReady3 && mysqlPool3) {
+    const pool = mysqlPool3;
     void (async () => {
       try {
         await pool.query(
@@ -1046,8 +1529,8 @@ function syncTicketToCloudDb(ticket) {
     })();
     return;
   }
-  if (pgReady2 && pgPool2) {
-    const pool = pgPool2;
+  if (pgReady3 && pgPool3) {
+    const pool = pgPool3;
     void (async () => {
       try {
         await pool.query(
@@ -1064,7 +1547,7 @@ function syncTicketToCloudDb(ticket) {
   }
 }
 async function initSupportStore() {
-  const mPool = ensureMysqlPool2();
+  const mPool = ensureMysqlPool3();
   if (mPool) {
     try {
       await mPool.query(`
@@ -1088,10 +1571,10 @@ async function initSupportStore() {
         } catch {
         }
       }
-      mysqlReady2 = true;
-      if (retryTimer) {
-        clearInterval(retryTimer);
-        retryTimer = null;
+      mysqlReady3 = true;
+      if (retryTimer2) {
+        clearInterval(retryTimer2);
+        retryTimer2 = null;
       }
       console.log(`[Wilpower Support DB] Connected to Hostinger MySQL (${loaded} support tickets loaded).`);
       return;
@@ -1101,17 +1584,17 @@ async function initSupportStore() {
         await mPool.end();
       } catch {
       }
-      mysqlPool2 = null;
-      if (!retryTimer) {
-        retryTimer = setInterval(() => {
-          if (!mysqlReady2 && !pgReady2) {
+      mysqlPool3 = null;
+      if (!retryTimer2) {
+        retryTimer2 = setInterval(() => {
+          if (!mysqlReady3 && !pgReady3) {
             void initSupportStore();
           }
         }, 3e4);
       }
     }
   }
-  const pPool = ensurePgPool2();
+  const pPool = ensurePgPool3();
   if (!pPool) return;
   try {
     await pPool.query(`
@@ -1132,7 +1615,7 @@ async function initSupportStore() {
         loaded++;
       }
     }
-    pgReady2 = true;
+    pgReady3 = true;
     console.log(`[Wilpower Support DB] Connected to Postgres (${loaded} support tickets loaded).`);
   } catch (err) {
     console.error("[Wilpower Support DB] Postgres init failed:", err?.message || err);
@@ -1294,10 +1777,10 @@ function parseMetadata(value) {
   }
   return {};
 }
-async function paystackRequest(path5, init) {
+async function paystackRequest(path6, init) {
   const key = secretKey();
   if (!key) throw new Error("PAYSTACK_SECRET_KEY is not configured on the server.");
-  const response = await fetch(`${PAYSTACK_API_URL}${path5}`, {
+  const response = await fetch(`${PAYSTACK_API_URL}${path6}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${key}`,
@@ -1442,36 +1925,36 @@ function settlePaystackTransaction(transaction) {
 
 // server/admin.ts
 import crypto3 from "crypto";
-import fs3 from "fs";
-import path3 from "path";
+import fs4 from "fs";
+import path4 from "path";
 var ADMIN_COOKIE = "wilpower_admin_session";
 var SESSION_TTL_SECONDS = 60 * 60 * 8;
 var DEFAULT_ADMIN_EMAIL = "admin@wilpower.local";
 var DEFAULT_ADMIN_PASSWORD = "WilpowerLocalAdmin!2026";
-var ADMIN_DATA_DIR = process.env.VERCEL ? path3.join("/tmp", "xcharge-data") : path3.join(process.cwd(), "data");
-var ADMIN_PASSWORD_FILE = path3.join(ADMIN_DATA_DIR, "admin-password.json");
+var ADMIN_DATA_DIR = process.env.VERCEL ? path4.join("/tmp", "xcharge-data") : path4.join(process.cwd(), "data");
+var ADMIN_PASSWORD_FILE = path4.join(ADMIN_DATA_DIR, "admin-password.json");
 function isProduction() {
   return process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
 }
 function sessionSecret() {
   return process.env.WILPOWER_ADMIN_SESSION_SECRET || process.env.OTP_SECRET || "wilpower-local-admin-session-secret-change-me";
 }
-function cleanEnv3(value, fallback) {
+function cleanEnv4(value, fallback) {
   const cleaned = (value || "").replace(/^["']|["']$/g, "").trim();
   return cleaned || fallback;
 }
 function configuredCredentials() {
   return {
-    email: cleanEnv3(process.env.WILPOWER_ADMIN_EMAIL, DEFAULT_ADMIN_EMAIL).toLowerCase(),
-    password: cleanEnv3(process.env.WILPOWER_ADMIN_PASSWORD, DEFAULT_ADMIN_PASSWORD),
-    displayName: cleanEnv3(process.env.WILPOWER_ADMIN_NAME, "Wilpower Administrator"),
-    role: cleanEnv3(process.env.WILPOWER_ADMIN_ROLE, "super_admin")
+    email: cleanEnv4(process.env.WILPOWER_ADMIN_EMAIL, DEFAULT_ADMIN_EMAIL).toLowerCase(),
+    password: cleanEnv4(process.env.WILPOWER_ADMIN_PASSWORD, DEFAULT_ADMIN_PASSWORD),
+    displayName: cleanEnv4(process.env.WILPOWER_ADMIN_NAME, "Wilpower Administrator"),
+    role: cleanEnv4(process.env.WILPOWER_ADMIN_ROLE, "super_admin")
   };
 }
 function readPasswordOverride() {
   try {
-    if (!fs3.existsSync(ADMIN_PASSWORD_FILE)) return null;
-    const value = JSON.parse(fs3.readFileSync(ADMIN_PASSWORD_FILE, "utf8"));
+    if (!fs4.existsSync(ADMIN_PASSWORD_FILE)) return null;
+    const value = JSON.parse(fs4.readFileSync(ADMIN_PASSWORD_FILE, "utf8"));
     return value?.salt && value?.hash ? value : null;
   } catch {
     return null;
@@ -1507,8 +1990,8 @@ function hasConfiguredPasswordOverride() {
 function savePasswordOverride(password) {
   const hashed = hashPassword(password);
   try {
-    if (!fs3.existsSync(ADMIN_DATA_DIR)) fs3.mkdirSync(ADMIN_DATA_DIR, { recursive: true });
-    fs3.writeFileSync(ADMIN_PASSWORD_FILE, JSON.stringify({ ...hashed, changedAt: (/* @__PURE__ */ new Date()).toISOString() }, null, 2), "utf8");
+    if (!fs4.existsSync(ADMIN_DATA_DIR)) fs4.mkdirSync(ADMIN_DATA_DIR, { recursive: true });
+    fs4.writeFileSync(ADMIN_PASSWORD_FILE, JSON.stringify({ ...hashed, changedAt: (/* @__PURE__ */ new Date()).toISOString() }, null, 2), "utf8");
     return true;
   } catch (error) {
     console.error("[Admin Auth] Could not persist password change:", error);
@@ -3133,7 +3616,7 @@ app.use((req, _res, next) => {
   }
   next();
 });
-var publicDir = path4.join(process.cwd(), "public");
+var publicDir = path5.join(process.cwd(), "public");
 app.use(express.static(publicDir));
 app.get(
   [
@@ -3143,11 +3626,11 @@ app.get(
   ],
   (_req, res) => {
     const candidateFiles = [
-      path4.join(publicDir, "electric_vehicle_charging.mp4"),
-      path4.join(publicDir, "electric vehical charging.mp4")
+      path5.join(publicDir, "electric_vehicle_charging.mp4"),
+      path5.join(publicDir, "electric vehical charging.mp4")
     ];
     for (const file of candidateFiles) {
-      if (fs4.existsSync(file)) {
+      if (fs5.existsSync(file)) {
         return res.sendFile(file);
       }
     }
@@ -3156,10 +3639,10 @@ app.get(
 );
 app.post("/api/upload-video", express.raw({ type: "*/*", limit: "100mb" }), (req, res) => {
   try {
-    const target1 = path4.join(publicDir, "electric_vehicle_charging.mp4");
-    const target2 = path4.join(publicDir, "electric vehical charging.mp4");
-    fs4.writeFileSync(target1, req.body);
-    fs4.writeFileSync(target2, req.body);
+    const target1 = path5.join(publicDir, "electric_vehicle_charging.mp4");
+    const target2 = path5.join(publicDir, "electric vehical charging.mp4");
+    fs5.writeFileSync(target1, req.body);
+    fs5.writeFileSync(target2, req.body);
     res.json({ success: true, url: "/electric_vehicle_charging.mp4" });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3430,6 +3913,13 @@ function finalizeAndSettleSession(session, reason, meterStopWh) {
   } else if (finished.isFleetSession) {
     FLEET_ACCOUNT.currentUtilization += cappedCost;
   }
+  const driverProfile = driverPhone ? getUserProfile(driverPhone) : void 0;
+  recordCompletedChargingSession({
+    session: finished,
+    actualCost: cappedCost,
+    refundedAmount,
+    driverName: driverProfile?.displayName
+  });
   deleteActiveSession(session);
   return { session: finished, actualCost: cappedCost, refundedAmount };
 }
@@ -3823,13 +4313,18 @@ app.get("/api/admin/overview", requireAdmin, (req, res) => {
       available: availableConnectors,
       occupied: connectors.length - availableConnectors
     },
-    energy: {
-      totalKwhDispensed,
-      totalCompletedSessions: recentChargingHistory.length,
-      totalRevenueGhs,
-      totalTopupsGhs,
-      totalPaymentsCount: recentPaymentHistory.length
-    },
+    energy: (() => {
+      const rev = buildChargingRevenueDashboard(allUsers, Array.from(ACTIVE_SESSIONS.values()), "all");
+      return {
+        totalKwhDispensed: Number((rev.windows.allTime.kwhDelivered + rev.reconciliation.liveAccruingKwh).toFixed(2)),
+        totalCompletedSessions: rev.windows.allTime.sessions,
+        totalRevenueGhs: rev.windows.allTime.revenueGhs,
+        todayRevenueGhs: rev.windows.today.revenueGhs,
+        totalTopupsGhs: rev.reconciliation.totalWalletDepositsGhs,
+        totalPaymentsCount: rev.reconciliation.totalDepositsCount,
+        unspentCustomerBalancesGhs: rev.reconciliation.unspentCustomerBalancesGhs
+      };
+    })(),
     recentChargingHistory: recentChargingHistory.slice(0, 15),
     recentPaymentHistory: recentPaymentHistory.slice(0, 15),
     sessions: {
@@ -3850,6 +4345,16 @@ app.get("/api/admin/overview", requireAdmin, (req, res) => {
       (log) => log.action === "StatusNotification" && log.payload?.status === "Faulted"
     ).slice(0, 8)
   });
+});
+app.get("/api/admin/revenue", requireAdmin, (req, res) => {
+  const rawPeriod = String(req.query.period || "all").toLowerCase();
+  const period = rawPeriod === "today" || rawPeriod === "7d" || rawPeriod === "30d" ? rawPeriod : "all";
+  const payload = buildChargingRevenueDashboard(
+    getAllUsers(),
+    Array.from(ACTIVE_SESSIONS.values()),
+    period
+  );
+  res.json(payload);
 });
 app.get("/api/admin/stations", requireAdmin, (_req, res) => {
   res.json(STATIONS);
@@ -5139,6 +5644,7 @@ app.put("/api/user/profile", (req, res) => {
 });
 async function startServer() {
   await initUserStore();
+  await initChargingLedgerStore(getAllUsers());
   await initSupportStore();
   const httpServer = http.createServer(app);
   attachOcpp16WebSocketServer(httpServer, ocpp16Engine);
@@ -5151,19 +5657,19 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const entryDir = process.argv[1] ? path4.dirname(path4.resolve(process.argv[1])) : process.cwd();
+    const entryDir = process.argv[1] ? path5.dirname(path5.resolve(process.argv[1])) : process.cwd();
     const candidateDistPaths = [
-      path4.join(entryDir, "dist"),
-      path4.resolve(entryDir, "..", "dist"),
-      path4.resolve(entryDir, "..", "public_html"),
-      path4.resolve(entryDir, "..", "public"),
-      path4.join(process.cwd(), "dist"),
-      path4.resolve(process.cwd(), "..", "dist")
+      path5.join(entryDir, "dist"),
+      path5.resolve(entryDir, "..", "dist"),
+      path5.resolve(entryDir, "..", "public_html"),
+      path5.resolve(entryDir, "..", "public"),
+      path5.join(process.cwd(), "dist"),
+      path5.resolve(process.cwd(), "..", "dist")
     ];
-    const distPath = candidateDistPaths.find((p) => fs4.existsSync(path4.join(p, "index.html"))) || candidateDistPaths[0];
+    const distPath = candidateDistPaths.find((p) => fs5.existsSync(path5.join(p, "index.html"))) || candidateDistPaths[0];
     app.use(express.static(distPath));
     app.get("*", (_req, res) => {
-      res.sendFile(path4.join(distPath, "index.html"));
+      res.sendFile(path5.join(distPath, "index.html"));
     });
   }
   httpServer.listen(PORT, "0.0.0.0", () => {

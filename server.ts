@@ -32,6 +32,12 @@ import {
 } from './server/auth';
 import { initiateMomoPayment, confirmMomoPayment, handleMomoWebhook } from './server/momo';
 import {
+  initChargingLedgerStore,
+  recordCompletedChargingSession,
+  buildChargingRevenueDashboard,
+  type RevenuePeriod,
+} from './server/chargingLedger';
+import {
   initSupportStore,
   createSupportTicket,
   getDriverTickets,
@@ -478,6 +484,14 @@ function finalizeAndSettleSession(
   } else if (finished.isFleetSession) {
     FLEET_ACCOUNT.currentUtilization += cappedCost;
   }
+
+  const driverProfile = driverPhone ? getUserProfile(driverPhone) : undefined;
+  recordCompletedChargingSession({
+    session: finished,
+    actualCost: cappedCost,
+    refundedAmount,
+    driverName: driverProfile?.displayName,
+  });
 
   deleteActiveSession(session);
   return { session: finished, actualCost: cappedCost, refundedAmount };
@@ -953,13 +967,18 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
       available: availableConnectors,
       occupied: connectors.length - availableConnectors,
     },
-    energy: {
-      totalKwhDispensed,
-      totalCompletedSessions: recentChargingHistory.length,
-      totalRevenueGhs,
-      totalTopupsGhs,
-      totalPaymentsCount: recentPaymentHistory.length,
-    },
+    energy: (() => {
+      const rev = buildChargingRevenueDashboard(allUsers, Array.from(ACTIVE_SESSIONS.values()), 'all');
+      return {
+        totalKwhDispensed: Number((rev.windows.allTime.kwhDelivered + rev.reconciliation.liveAccruingKwh).toFixed(2)),
+        totalCompletedSessions: rev.windows.allTime.sessions,
+        totalRevenueGhs: rev.windows.allTime.revenueGhs,
+        todayRevenueGhs: rev.windows.today.revenueGhs,
+        totalTopupsGhs: rev.reconciliation.totalWalletDepositsGhs,
+        totalPaymentsCount: rev.reconciliation.totalDepositsCount,
+        unspentCustomerBalancesGhs: rev.reconciliation.unspentCustomerBalancesGhs,
+      };
+    })(),
     recentChargingHistory: recentChargingHistory.slice(0, 15),
     recentPaymentHistory: recentPaymentHistory.slice(0, 15),
     sessions: {
@@ -980,6 +999,18 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
       (log) => log.action === 'StatusNotification' && log.payload?.status === 'Faulted'
     ).slice(0, 8),
   });
+});
+
+app.get('/api/admin/revenue', requireAdmin, (req, res) => {
+  const rawPeriod = String(req.query.period || 'all').toLowerCase();
+  const period: RevenuePeriod =
+    rawPeriod === 'today' || rawPeriod === '7d' || rawPeriod === '30d' ? rawPeriod : 'all';
+  const payload = buildChargingRevenueDashboard(
+    getAllUsers(),
+    Array.from(ACTIVE_SESSIONS.values()),
+    period
+  );
+  res.json(payload);
 });
 
 app.get('/api/admin/stations', requireAdmin, (_req, res) => {
@@ -2522,6 +2553,7 @@ app.put('/api/user/profile', (req, res) => {
 // --- VITE & SERVER STARTUP (WITH NATIVE RFC 6455 OCPP 1.6J WEBSOCKET INGRESS) ---
 async function startServer() {
   await initUserStore();
+  await initChargingLedgerStore(getAllUsers());
   await initSupportStore();
   const httpServer = http.createServer(app);
 

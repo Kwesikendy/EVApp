@@ -1,0 +1,611 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { Pool } from 'pg';
+import mysql from 'mysql2/promise';
+import type { UserProfile } from './auth';
+import { extractTransactionKwh, normalizeGhanaPhoneNumber } from './auth';
+import type { ActiveTelemetrySession } from '../src/types';
+
+export type ChargingRecordSource = 'APP_WALLET' | 'HARDWARE_LOCAL' | 'FLEET';
+
+export interface ChargingRevenueRecord {
+  id: string;
+  sessionId: string;
+  transactionId?: number;
+  reference: string;
+  stationId: string;
+  stationName: string;
+  connectorId: number;
+  connectorLabel: string;
+  source: ChargingRecordSource;
+  driverName: string;
+  driverPhone: string;
+  idTag?: string;
+  kwhDelivered: number;
+  tariffPerKwh: number;
+  amountGhs: number;
+  heldAmountGhs: number;
+  refundedAmountGhs: number;
+  stopReason: string;
+  startedAt: string;
+  endedAt: string;
+}
+
+const DATA_DIR = process.env.VERCEL
+  ? path.join('/tmp', 'xcharge-data')
+  : process.cwd().includes('hbuilds')
+  ? path.join(os.homedir(), '.wilpower-data')
+  : path.join(process.cwd(), 'data');
+const LEDGER_FILE = path.join(DATA_DIR, 'charging-ledger.json');
+
+const CHARGING_RECORDS = new Map<string, ChargingRevenueRecord>();
+
+function cleanEnv(val?: string): string {
+  return (val || '').replace(/^["']|["']$/g, '').trim();
+}
+
+let mysqlPool: mysql.Pool | null = null;
+let mysqlReady = false;
+let pgPool: Pool | null = null;
+let pgReady = false;
+let retryTimer: ReturnType<typeof setInterval> | null = null;
+
+function ensureMysqlPool(): mysql.Pool | null {
+  const url = cleanEnv(process.env.DATABASE_URL);
+  const host = cleanEnv(process.env.MYSQL_HOST);
+  const user = cleanEnv(process.env.MYSQL_USER);
+  const password = cleanEnv(process.env.MYSQL_PASSWORD);
+  const database = cleanEnv(process.env.MYSQL_DATABASE);
+  const port = Number(cleanEnv(process.env.MYSQL_PORT) || '3306');
+
+  if (url && /^mysql:\/\//i.test(url)) {
+    if (!mysqlPool) {
+      mysqlPool = mysql.createPool({ uri: url, waitForConnections: true, connectionLimit: 4 });
+    }
+    return mysqlPool;
+  }
+  if (host && user && database) {
+    if (!mysqlPool) {
+      mysqlPool = mysql.createPool({
+        host,
+        port: Number.isFinite(port) ? port : 3306,
+        user,
+        password,
+        database,
+        waitForConnections: true,
+        connectionLimit: 4,
+      });
+    }
+    return mysqlPool;
+  }
+  return null;
+}
+
+function ensurePgPool(): Pool | null {
+  const url = cleanEnv(process.env.DATABASE_URL);
+  if (!url || !/^postgres(ql)?:\/\//i.test(url)) return null;
+  if (!pgPool) {
+    pgPool = new Pool({
+      connectionString: url,
+      ssl: url.includes('localhost') || url.includes('127.0.0.1') ? false : { rejectUnauthorized: false },
+    });
+  }
+  return pgPool;
+}
+
+function loadFromDisk(): void {
+  try {
+    if (!fs.existsSync(LEDGER_FILE)) return;
+    const raw = fs.readFileSync(LEDGER_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const rec of parsed) {
+        if (rec && rec.id) {
+          CHARGING_RECORDS.set(rec.id, rec);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[Charging Ledger] Disk load warning:', (err as any)?.message || err);
+  }
+}
+
+function saveToDisk(): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const list = Array.from(CHARGING_RECORDS.values()).sort(
+      (a, b) => new Date(b.endedAt).getTime() - new Date(a.endedAt).getTime()
+    );
+    const tmp = `${LEDGER_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(list, null, 2), 'utf-8');
+    fs.renameSync(tmp, LEDGER_FILE);
+  } catch (err) {
+    console.warn('[Charging Ledger] Disk save warning:', (err as any)?.message || err);
+  }
+}
+
+function persistRecordToCloud(rec: ChargingRevenueRecord): void {
+  if (mysqlReady && mysqlPool) {
+    const pool = mysqlPool;
+    void pool
+      .query(
+        `INSERT INTO wilpower_charging_records (id, data)
+         VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = CURRENT_TIMESTAMP`,
+        [rec.id, JSON.stringify(rec)]
+      )
+      .catch((err) => {
+        console.error('[Charging Ledger] MySQL upsert failed:', err?.message || err);
+      });
+    return;
+  }
+  if (pgReady && pgPool) {
+    const pool = pgPool;
+    void pool
+      .query(
+        `INSERT INTO wilpower_charging_records (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        [rec.id, JSON.stringify(rec)]
+      )
+      .catch((err) => {
+        console.error('[Charging Ledger] Postgres upsert failed:', err?.message || err);
+      });
+  }
+}
+
+loadFromDisk();
+
+export async function initChargingLedgerStore(existingUsers: UserProfile[] = []): Promise<void> {
+  const mPool = ensureMysqlPool();
+  if (mPool) {
+    try {
+      await mPool.query(`
+        CREATE TABLE IF NOT EXISTS wilpower_charging_records (
+          id VARCHAR(128) PRIMARY KEY,
+          data LONGTEXT NOT NULL,
+          updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+      `);
+      const [rows] = (await mPool.query('SELECT id, data FROM wilpower_charging_records')) as any;
+      let loaded = 0;
+      for (const row of rows || []) {
+        const rec = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
+        if (rec && rec.id) {
+          CHARGING_RECORDS.set(rec.id, rec);
+          loaded++;
+        }
+      }
+      mysqlReady = true;
+      if (retryTimer) {
+        clearInterval(retryTimer);
+        retryTimer = null;
+      }
+      console.log(`[Charging Ledger] Connected to MySQL (${loaded} charging revenue records loaded).`);
+    } catch (err: any) {
+      console.warn('[Charging Ledger] MySQL init failed (using disk fallback):', err?.message || err);
+      try {
+        await mPool.end();
+      } catch {}
+      mysqlPool = null;
+      if (!retryTimer) {
+        retryTimer = setInterval(() => {
+          if (!mysqlReady && !pgReady) {
+            void initChargingLedgerStore();
+          }
+        }, 30_000);
+      }
+    }
+  } else {
+    const pPool = ensurePgPool();
+    if (pPool) {
+      try {
+        await pPool.query(`
+          CREATE TABLE IF NOT EXISTS wilpower_charging_records (
+            id TEXT PRIMARY KEY,
+            data JSONB NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `);
+        const res = await pPool.query('SELECT id, data FROM wilpower_charging_records');
+        for (const row of res.rows) {
+          const rec = row.data as ChargingRevenueRecord;
+          if (rec && rec.id) {
+            CHARGING_RECORDS.set(rec.id, rec);
+          }
+        }
+        pgReady = true;
+      } catch (err: any) {
+        console.warn('[Charging Ledger] Postgres init failed:', err?.message || err);
+      }
+    }
+  }
+
+  // Backfill any historical CHARGE_SETTLEMENT records from user profiles so past charging revenue is included
+  if (existingUsers.length > 0) {
+    let added = 0;
+    for (const u of existingUsers) {
+      for (const tx of u.transactions || []) {
+        if (tx.type !== 'CHARGE_SETTLEMENT') continue;
+        const stableId = `tx-${tx.reference || tx.id}`;
+        if (CHARGING_RECORDS.has(stableId)) continue;
+        // Skip if already recorded by sessionId/reference
+        const duplicate = Array.from(CHARGING_RECORDS.values()).some(
+          (r) => (tx.reference && r.reference === tx.reference) || r.id === tx.id
+        );
+        if (duplicate) continue;
+        const kwh = extractTransactionKwh(tx);
+        const amount = Number(tx.amount || 0);
+        const rec: ChargingRevenueRecord = {
+          id: stableId,
+          sessionId: tx.reference || tx.id,
+          reference: tx.reference || tx.id,
+          stationId: tx.stationName?.includes('Station 2') ? 'CL-KSI-002' : 'CL-KSI-001',
+          stationName: tx.stationName || 'Greenwood Event Center Station 1',
+          connectorId: 1,
+          connectorLabel: 'Outlet A',
+          source: 'APP_WALLET',
+          driverName: u.displayName || u.phoneNumber,
+          driverPhone: u.phoneNumber,
+          kwhDelivered: Number(kwh.toFixed(3)),
+          tariffPerKwh: kwh > 0 ? Number((amount / kwh).toFixed(2)) : 5.0,
+          amountGhs: Number(amount.toFixed(2)),
+          heldAmountGhs: Number(amount.toFixed(2)),
+          refundedAmountGhs: 0,
+          stopReason: 'Remote',
+          startedAt: tx.timestamp,
+          endedAt: tx.timestamp,
+        };
+        CHARGING_RECORDS.set(rec.id, rec);
+        persistRecordToCloud(rec);
+        added++;
+      }
+    }
+    if (added > 0) {
+      saveToDisk();
+    }
+  }
+}
+
+export function recordCompletedChargingSession(params: {
+  session: ActiveTelemetrySession;
+  actualCost: number;
+  refundedAmount: number;
+  driverName?: string;
+}): ChargingRevenueRecord | null {
+  const { session, actualCost, refundedAmount, driverName } = params;
+  // Ignore zero-energy, zero-cost aborted handshakes
+  if ((session.kwhDelivered || 0) <= 0 && actualCost <= 0) {
+    return null;
+  }
+
+  const id = `chg-${session.sessionId}`;
+  if (CHARGING_RECORDS.has(id)) {
+    return CHARGING_RECORDS.get(id)!;
+  }
+
+  const source: ChargingRecordSource = session.isFleetSession
+    ? 'FLEET'
+    : session.driverPhone
+    ? 'APP_WALLET'
+    : 'HARDWARE_LOCAL';
+
+  const endedAt = new Date().toISOString();
+  const startedAt = session.startTime ? new Date(session.startTime).toISOString() : endedAt;
+  const reference = `STMT-${session.sessionId}`;
+
+  const rec: ChargingRevenueRecord = {
+    id,
+    sessionId: session.sessionId,
+    transactionId: session.transactionId,
+    reference,
+    stationId: session.stationId || 'CL-KSI-001',
+    stationName: session.stationName || 'Greenwood Event Center Station 1',
+    connectorId: session.connectorId || 1,
+    connectorLabel: session.connectorLabel || (session.connectorId === 2 ? 'Outlet B' : 'Outlet A'),
+    source,
+    driverName:
+      driverName ||
+      (source === 'HARDWARE_LOCAL'
+        ? `Direct Charger (${session.idTag || 'RFID'})`
+        : source === 'FLEET'
+        ? `Fleet (${session.fleetVin || 'Vehicle'})`
+        : session.driverPhone || 'Driver'),
+    driverPhone: session.driverPhone ? normalizeGhanaPhoneNumber(session.driverPhone) : '',
+    idTag: session.idTag,
+    kwhDelivered: Number((session.kwhDelivered || 0).toFixed(3)),
+    tariffPerKwh: Number((session.tariffPerKwh || 5.0).toFixed(2)),
+    amountGhs: Number(Math.max(0, actualCost).toFixed(2)),
+    heldAmountGhs: Number(Math.max(0, session.preauthHoldAmount || 0).toFixed(2)),
+    refundedAmountGhs: Number(Math.max(0, refundedAmount || 0).toFixed(2)),
+    stopReason: String(session.stopReason || 'Remote'),
+    startedAt,
+    endedAt,
+  };
+
+  CHARGING_RECORDS.set(rec.id, rec);
+  saveToDisk();
+  persistRecordToCloud(rec);
+  return rec;
+}
+
+export function getAllChargingRecords(): ChargingRevenueRecord[] {
+  return Array.from(CHARGING_RECORDS.values()).sort(
+    (a, b) => new Date(b.endedAt).getTime() - new Date(a.endedAt).getTime()
+  );
+}
+
+export type RevenuePeriod = 'today' | '7d' | '30d' | 'all';
+
+function getPeriodStartMs(period: RevenuePeriod, nowMs: number): number {
+  const now = new Date(nowMs);
+  if (period === 'today') {
+    return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  }
+  if (period === '7d') {
+    return nowMs - 7 * 24 * 60 * 60 * 1000;
+  }
+  if (period === '30d') {
+    return nowMs - 30 * 24 * 60 * 60 * 1000;
+  }
+  return 0;
+}
+
+export function buildChargingRevenueDashboard(
+  allUsers: UserProfile[],
+  activeSessions: ActiveTelemetrySession[],
+  period: RevenuePeriod = 'all'
+) {
+  const nowMs = Date.now();
+  const todayStartMs = getPeriodStartMs('today', nowMs);
+  const weekStartMs = getPeriodStartMs('7d', nowMs);
+  const monthStartMs = getPeriodStartMs('30d', nowMs);
+  const selectedStartMs = getPeriodStartMs(period, nowMs);
+
+  // Merge persistent charging ledger with any un-synced CHARGE_SETTLEMENT records in user profiles
+  const recordsMap = new Map<string, ChargingRevenueRecord>();
+  for (const r of getAllChargingRecords()) {
+    recordsMap.set(r.id, r);
+  }
+  for (const u of allUsers) {
+    for (const tx of u.transactions || []) {
+      if (tx.type !== 'CHARGE_SETTLEMENT') continue;
+      const already = Array.from(recordsMap.values()).some(
+        (r) =>
+          r.id === `tx-${tx.reference || tx.id}` ||
+          (tx.reference && r.reference === tx.reference) ||
+          (tx.reference && r.sessionId && tx.reference.includes(r.sessionId))
+      );
+      if (already) continue;
+      const kwh = extractTransactionKwh(tx);
+      const amt = Number(tx.amount || 0);
+      const id = `tx-${tx.reference || tx.id}`;
+      recordsMap.set(id, {
+        id,
+        sessionId: tx.reference || tx.id,
+        reference: tx.reference || tx.id,
+        stationId: tx.stationName?.includes('Station 2') ? 'CL-KSI-002' : 'CL-KSI-001',
+        stationName: tx.stationName || 'Greenwood Event Center Station 1',
+        connectorId: 1,
+        connectorLabel: 'Outlet A',
+        source: 'APP_WALLET',
+        driverName: u.displayName || u.phoneNumber,
+        driverPhone: u.phoneNumber,
+        kwhDelivered: Number(kwh.toFixed(3)),
+        tariffPerKwh: kwh > 0 ? Number((amt / kwh).toFixed(2)) : 5.0,
+        amountGhs: Number(amt.toFixed(2)),
+        heldAmountGhs: Number(amt.toFixed(2)),
+        refundedAmountGhs: 0,
+        stopReason: 'Remote',
+        startedAt: tx.timestamp,
+        endedAt: tx.timestamp,
+      });
+    }
+  }
+
+  const allRecords = Array.from(recordsMap.values()).sort(
+    (a, b) => new Date(b.endedAt).getTime() - new Date(a.endedAt).getTime()
+  );
+
+  const filterByStart = (startMs: number) =>
+    startMs === 0 ? allRecords : allRecords.filter((r) => new Date(r.endedAt).getTime() >= startMs);
+
+  const summarize = (list: ChargingRevenueRecord[]) => {
+    const revenueGhs = Number(list.reduce((s, r) => s + r.amountGhs, 0).toFixed(2));
+    const kwhDelivered = Number(list.reduce((s, r) => s + r.kwhDelivered, 0).toFixed(2));
+    const sessions = list.length;
+    return {
+      revenueGhs,
+      kwhDelivered,
+      sessions,
+      avgRevenueGhs: sessions > 0 ? Number((revenueGhs / sessions).toFixed(2)) : 0,
+      avgKwh: sessions > 0 ? Number((kwhDelivered / sessions).toFixed(2)) : 0,
+    };
+  };
+
+  const periodRecords = filterByStart(selectedStartMs);
+  const allTimeSummary = summarize(allRecords);
+  const periodSummary = summarize(periodRecords);
+  const todaySummary = summarize(filterByStart(todayStartMs));
+  const weekSummary = summarize(filterByStart(weekStartMs));
+  const monthSummary = summarize(filterByStart(monthStartMs));
+
+  // Reconciliation: Paystack Wallet Deposits vs Charging Revenue Earned vs Unspent Customer Wallet Balances
+  let totalWalletDepositsGhs = 0;
+  let periodWalletDepositsGhs = 0;
+  let totalDepositsCount = 0;
+  let totalCustomerAvailableGhs = 0;
+  let totalCustomerHeldGhs = 0;
+
+  const userNameMap = new Map<string, UserProfile>();
+  for (const u of allUsers) {
+    const key = normalizeGhanaPhoneNumber(u.phoneNumber);
+    userNameMap.set(key, u);
+    totalCustomerAvailableGhs += Math.max(0, Number(u.walletBalance || 0));
+    totalCustomerHeldGhs += Math.max(0, Number(u.heldEscrow || 0));
+    for (const tx of u.transactions || []) {
+      if (tx.type === 'TOPUP') {
+        const amt = Number(tx.amount || 0);
+        totalWalletDepositsGhs += amt;
+        totalDepositsCount += 1;
+        if (selectedStartMs === 0 || new Date(tx.timestamp).getTime() >= selectedStartMs) {
+          periodWalletDepositsGhs += amt;
+        }
+      }
+    }
+  }
+
+  const liveAccruingGhs = Number(
+    activeSessions.reduce((s, ses) => s + Number(ses.accruedCost || 0), 0).toFixed(2)
+  );
+  const liveAccruingKwh = Number(
+    activeSessions.reduce((s, ses) => s + Number(ses.kwhDelivered || 0), 0).toFixed(2)
+  );
+
+  // Station breakdown (for selected period)
+  const stationAgg = new Map<
+    string,
+    { stationId: string; stationName: string; revenueGhs: number; kwhDelivered: number; sessions: number }
+  >();
+  for (const r of periodRecords) {
+    const key = r.stationId || 'CL-KSI-001';
+    const cur = stationAgg.get(key) || {
+      stationId: key,
+      stationName: r.stationName,
+      revenueGhs: 0,
+      kwhDelivered: 0,
+      sessions: 0,
+    };
+    cur.revenueGhs = Number((cur.revenueGhs + r.amountGhs).toFixed(2));
+    cur.kwhDelivered = Number((cur.kwhDelivered + r.kwhDelivered).toFixed(2));
+    cur.sessions += 1;
+    stationAgg.set(key, cur);
+  }
+  const byStation = Array.from(stationAgg.values()).sort((a, b) => b.revenueGhs - a.revenueGhs);
+
+  // Source breakdown (App Wallet vs Direct Machine / RFID vs Fleet)
+  const sourceAgg = {
+    APP_WALLET: { revenueGhs: 0, kwhDelivered: 0, sessions: 0 },
+    HARDWARE_LOCAL: { revenueGhs: 0, kwhDelivered: 0, sessions: 0 },
+    FLEET: { revenueGhs: 0, kwhDelivered: 0, sessions: 0 },
+  };
+  for (const r of periodRecords) {
+    const bucket = sourceAgg[r.source] || sourceAgg.APP_WALLET;
+    bucket.revenueGhs = Number((bucket.revenueGhs + r.amountGhs).toFixed(2));
+    bucket.kwhDelivered = Number((bucket.kwhDelivered + r.kwhDelivered).toFixed(2));
+    bucket.sessions += 1;
+  }
+
+  // Last 14 days daily revenue trend
+  const dailyMap = new Map<
+    string,
+    { date: string; label: string; revenueGhs: number; kwhDelivered: number; sessions: number }
+  >();
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(nowMs - i * 24 * 60 * 60 * 1000);
+    const isoDay = d.toISOString().slice(0, 10);
+    const label = d.toLocaleDateString('en-GB', { month: 'short', day: 'numeric' });
+    dailyMap.set(isoDay, { date: isoDay, label, revenueGhs: 0, kwhDelivered: 0, sessions: 0 });
+  }
+  for (const r of allRecords) {
+    const dayKey = new Date(r.endedAt).toISOString().slice(0, 10);
+    const entry = dailyMap.get(dayKey);
+    if (entry) {
+      entry.revenueGhs = Number((entry.revenueGhs + r.amountGhs).toFixed(2));
+      entry.kwhDelivered = Number((entry.kwhDelivered + r.kwhDelivered).toFixed(2));
+      entry.sessions += 1;
+    }
+  }
+  const dailyTrend = Array.from(dailyMap.values());
+
+  // Per-driver charging spend vs wallet deposits breakdown
+  const driverAgg = new Map<
+    string,
+    {
+      driverKey: string;
+      driverName: string;
+      driverPhone: string;
+      sessions: number;
+      kwhDelivered: number;
+      chargingRevenueGhs: number;
+      walletDepositsGhs: number;
+      walletBalanceGhs: number;
+      lastChargedAt?: string;
+    }
+  >();
+
+  for (const u of allUsers) {
+    const key = normalizeGhanaPhoneNumber(u.phoneNumber);
+    const deposits = (u.transactions || [])
+      .filter((t) => t.type === 'TOPUP')
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+    driverAgg.set(key, {
+      driverKey: key,
+      driverName: u.displayName || u.phoneNumber,
+      driverPhone: u.phoneNumber,
+      sessions: 0,
+      kwhDelivered: 0,
+      chargingRevenueGhs: 0,
+      walletDepositsGhs: Number(deposits.toFixed(2)),
+      walletBalanceGhs: Number((u.walletBalance || 0).toFixed(2)),
+    });
+  }
+
+  for (const r of periodRecords) {
+    const key = r.driverPhone ? normalizeGhanaPhoneNumber(r.driverPhone) : `local:${r.idTag || 'RFID'}`;
+    const existing = driverAgg.get(key) || {
+      driverKey: key,
+      driverName: r.driverName,
+      driverPhone: r.driverPhone || 'Direct Charger',
+      sessions: 0,
+      kwhDelivered: 0,
+      chargingRevenueGhs: 0,
+      walletDepositsGhs: 0,
+      walletBalanceGhs: 0,
+    };
+    existing.sessions += 1;
+    existing.kwhDelivered = Number((existing.kwhDelivered + r.kwhDelivered).toFixed(2));
+    existing.chargingRevenueGhs = Number((existing.chargingRevenueGhs + r.amountGhs).toFixed(2));
+    if (!existing.lastChargedAt || new Date(r.endedAt) > new Date(existing.lastChargedAt)) {
+      existing.lastChargedAt = r.endedAt;
+    }
+    driverAgg.set(key, existing);
+  }
+
+  const byDriver = Array.from(driverAgg.values())
+    .filter((d) => d.chargingRevenueGhs > 0 || d.walletDepositsGhs > 0 || d.walletBalanceGhs > 0)
+    .sort((a, b) => b.chargingRevenueGhs - a.chargingRevenueGhs || b.walletDepositsGhs - a.walletDepositsGhs);
+
+  return {
+    generatedAt: new Date().toISOString(),
+    period,
+    summary: periodSummary,
+    windows: {
+      today: todaySummary,
+      last7Days: weekSummary,
+      last30Days: monthSummary,
+      allTime: allTimeSummary,
+    },
+    reconciliation: {
+      totalChargingRevenueGhs: allTimeSummary.revenueGhs,
+      periodChargingRevenueGhs: periodSummary.revenueGhs,
+      totalWalletDepositsGhs: Number(totalWalletDepositsGhs.toFixed(2)),
+      periodWalletDepositsGhs: Number(periodWalletDepositsGhs.toFixed(2)),
+      totalDepositsCount,
+      unspentCustomerBalancesGhs: Number((totalCustomerAvailableGhs + totalCustomerHeldGhs).toFixed(2)),
+      customerAvailableGhs: Number(totalCustomerAvailableGhs.toFixed(2)),
+      customerHeldEscrowGhs: Number(totalCustomerHeldGhs.toFixed(2)),
+      liveAccruingGhs,
+      liveAccruingKwh,
+      activeSessionsCount: activeSessions.length,
+    },
+    byStation,
+    bySource: sourceAgg,
+    dailyTrend,
+    byDriver,
+    records: periodRecords.slice(0, 200),
+  };
+}

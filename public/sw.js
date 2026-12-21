@@ -1,5 +1,5 @@
-// Wilpower cache v18 — Minimalist single-screen Start Charging kWh & live price modal.
-const CACHE_NAME = 'wilpower-pwa-v18';
+// Wilpower cache v19 — Admin Charging Revenue & Paystack Reconciliation Dashboard.
+const CACHE_NAME = 'wilpower-pwa-v19';
 
 const STATIC_ASSETS = [
   '/',

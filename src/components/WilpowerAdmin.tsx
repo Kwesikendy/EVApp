@@ -33,8 +33,9 @@ import {
   X,
 } from 'lucide-react';
 import { StationQrStickers } from './StationQrStickers';
+import { AdminRevenueView } from './AdminRevenueView';
 
-type AdminView = 'dashboard' | 'stations' | 'customers' | 'support' | 'sessions' | 'diagnostics' | 'security';
+type AdminView = 'dashboard' | 'revenue' | 'stations' | 'customers' | 'support' | 'sessions' | 'diagnostics' | 'security';
 
 interface AdminSupportMessage { id: string; sender: 'driver' | 'admin'; senderName: string; body: string; createdAt: string; }
 interface AdminSupportTicket { id: string; driverPhone: string; driverName: string; driverEmail?: string; category: string; subject: string; status: 'open' | 'answered' | 'resolved'; messages: AdminSupportMessage[]; hasUnreadAdminReply: boolean; hasUnreadDriverReply: boolean; createdAt: string; updatedAt: string; }
@@ -92,7 +93,7 @@ interface OverviewPayload {
   stations: { total: number; online: number; offline: number };
   connectors: { total: number; available: number; occupied: number };
   sessions: { active: number; currentCost: number; kwhDelivered: number; activeSession?: any };
-  energy?: { totalKwhDispensed: number; totalCompletedSessions: number; totalRevenueGhs: number; totalTopupsGhs?: number; totalPaymentsCount?: number };
+  energy?: { totalKwhDispensed: number; totalCompletedSessions: number; totalRevenueGhs: number; todayRevenueGhs?: number; totalTopupsGhs?: number; totalPaymentsCount?: number; unspentCustomerBalancesGhs?: number };
   recentChargingHistory?: Array<{ id: string; timestamp: string; driverName: string; driverPhone: string; kwhDelivered: number; amountGhs: number; stationName: string; reference: string; description: string }>;
   recentPaymentHistory?: Array<{ id: string; timestamp: string; driverName: string; driverPhone: string; paymentPhoneNumber?: string; amountGhs: number; provider: string; status: string; reference: string; description: string }>;
   network: { health: string; citrineOsBridge: string; ocppVersion: string; connectedSockets?: number };
@@ -515,6 +516,7 @@ export function WilpowerAdmin() {
   const navItems = useMemo(
     () => [
       { id: 'dashboard' as const, label: 'Dashboard', sub: 'Network overview', icon: LayoutDashboard },
+      { id: 'revenue' as const, label: 'Revenue', sub: 'Charging sales & Paystack', icon: Coins },
       { id: 'stations' as const, label: 'Stations', sub: 'Commissioning & pricing', icon: Building2 },
       { id: 'customers' as const, label: 'Customers', sub: 'Accounts, history & rates', icon: Users },
       {
@@ -759,11 +761,11 @@ export function WilpowerAdmin() {
 
                 <article className="wa-metric wa-metric-purple">
                   <div>
-                    <span>TOTAL KILOWATTS CHARGED</span>
-                    <Activity size={17} />
+                    <span>PAID FOR CHARGING</span>
+                    <Coins size={17} />
                   </div>
-                  <strong>{(overview?.energy?.totalKwhDispensed ?? 0).toFixed(2)} kWh</strong>
-                  <small>{overview?.energy?.totalCompletedSessions ?? 0} sessions · {formatGhs(overview?.energy?.totalRevenueGhs ?? 0)}</small>
+                  <strong className="wa-accent-text" onClick={() => setView('revenue')} style={{ cursor: 'pointer' }}>{formatGhs(overview?.energy?.totalRevenueGhs ?? 0)}</strong>
+                  <small onClick={() => setView('revenue')} style={{ cursor: 'pointer' }}>{(overview?.energy?.totalKwhDispensed ?? 0).toFixed(2)} kWh · {overview?.energy?.totalCompletedSessions ?? 0} sessions · Open Revenue →</small>
                 </article>
               </div>
 
@@ -918,6 +920,8 @@ export function WilpowerAdmin() {
               </div>
             </section>
           )}
+
+          {view === 'revenue' && <AdminRevenueView />}
 
           {view === 'stations' && (
             <section className="wa-section">
