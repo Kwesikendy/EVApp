@@ -699,6 +699,11 @@ const OCPP_LOGS: OcppMessage[] = [
 // Simulation multiplier for testing (1x = real-time, 5x = rapid, 10x = demo turbo)
 let SIMULATION_SPEED = 1;
 
+// Tracks the latest real hardware MeterValues anchor per active session for smooth 1s interpolation
+const REAL_METER_ANCHORS = new Map<string, { kwh: number; atMs: number }>();
+// Tracks any user whose heldEscrow > 0 has no active session, so orphaned holds auto-refund cleanly
+const ORPHAN_HOLD_FIRST_SEEN = new Map<string, number>();
+
 // Instantiate OCPP 1.6 Edition 2 Central System Engine
 const ocpp16Engine = new Ocpp16Engine({
   getStations: () => STATIONS,
@@ -757,6 +762,7 @@ const ocpp16Engine = new Ocpp16Engine({
     }
   },
   onMeterValuesUpdate: (session) => {
+    REAL_METER_ANCHORS.set(session.sessionId, { kwh: session.kwhDelivered, atMs: Date.now() });
     persistActiveSession(session, Array.from(ACTIVE_SESSIONS.values()), false);
     checkAndTriggerTargetAutoStop(session);
   },
@@ -855,11 +861,26 @@ const ocpp16Engine = new Ocpp16Engine({
     putActiveSession(created);
     return created;
   },
-  onRemoteStopSession: ({ chargeBoxId, connectorId, transactionId, reason, meterStopWh }) => {
+  onRemoteStopSession: ({ chargeBoxId, connectorId, transactionId, idTag, reason, meterStopWh }) => {
     const target = findActiveSession({ chargeBoxId, connectorId, transactionId, strict: true });
     if (!target) {
+      // If a charger faulted or stopped a session whose in-memory state was missing, release any stuck escrow for idTag
+      const m = String(idTag || '').match(/^WP(\d{9})$/);
+      if (m) {
+        const phone = `+233${m[1]}`;
+        const u = getUserProfile(phone);
+        if (u && (u.heldEscrow || 0) > 0) {
+          settleAndReleaseEscrow(phone, 0, u.heldEscrow, {
+            sessionId: `fault-release-${transactionId || Date.now()}`,
+            kwhDelivered: 0,
+            stationName: chargeBoxId === 'CL-KSI-002' ? 'Wilpower Station 2' : 'Wilpower Station 1',
+          });
+          console.log(`[Escrow Guard] Released stuck GH₵ ${u.heldEscrow.toFixed(2)} hold for ${phone} after unmatched StopTransaction (${reason}).`);
+        }
+      }
       return { session: null, totalCostGhs: 0 };
     }
+    REAL_METER_ANCHORS.delete(target.sessionId);
     const result = finalizeAndSettleSession(target, reason, meterStopWh);
     return { session: result.session, totalCostGhs: result.actualCost };
   },
@@ -906,6 +927,18 @@ setInterval(() => {
         );
       }
       session.accruedCost = +(session.kwhDelivered * rate).toFixed(2);
+    } else if (session.currentPowerKw > 0.5) {
+      // Smooth 1-second power-based interpolation between 10s hardware MeterValues packets
+      // Strictly capped to max 12s since last real MeterValues anchor so it never drifts from the physical DC meter
+      const anchor = REAL_METER_ANCHORS.get(session.sessionId);
+      const baseKwh = anchor ? anchor.kwh : session.kwhDelivered;
+      const secsSinceAnchor = anchor ? Math.min(12, Math.max(0, (Date.now() - anchor.atMs) / 1000)) : 1;
+      const estimatedKwh = Number((baseKwh + (session.currentPowerKw * secsSinceAnchor) / 3600).toFixed(3));
+      const boundedKwh = session.targetKwh ? Math.min(session.targetKwh, estimatedKwh) : estimatedKwh;
+      if (boundedKwh > session.kwhDelivered) {
+        session.kwhDelivered = boundedKwh;
+        session.accruedCost = Number((session.kwhDelivered * rate).toFixed(2));
+      }
     }
 
     // Estimate remaining minutes based on chosen target kWh (or target SoC)
@@ -940,6 +973,36 @@ setInterval(() => {
       });
       if (session.meterValuesLog.length > 30) {
         session.meterValuesLog.shift();
+      }
+    }
+  }
+
+  // Every 15 seconds, release any orphaned heldEscrow when the driver has NO active charging session for > 45s
+  if (Math.floor(Date.now() / 1000) % 15 === 0) {
+    const activePhones = new Set(
+      Array.from(ACTIVE_SESSIONS.values())
+        .map((s) => (s.driverPhone ? normalizeGhanaPhoneNumber(s.driverPhone) : ''))
+        .filter(Boolean)
+    );
+    const nowMs = Date.now();
+    for (const u of getAllUsers()) {
+      const phone = normalizeGhanaPhoneNumber(u.phoneNumber);
+      if ((u.heldEscrow || 0) > 0 && !activePhones.has(phone)) {
+        const firstSeen = ORPHAN_HOLD_FIRST_SEEN.get(phone);
+        if (!firstSeen) {
+          ORPHAN_HOLD_FIRST_SEEN.set(phone, nowMs);
+        } else if (nowMs - firstSeen >= 45_000) {
+          const stuckAmt = u.heldEscrow;
+          settleAndReleaseEscrow(phone, 0, stuckAmt, {
+            sessionId: `auto-release-${nowMs}`,
+            kwhDelivered: 0,
+            stationName: 'Wilpower Station 1',
+          });
+          ORPHAN_HOLD_FIRST_SEEN.delete(phone);
+          console.log(`[Escrow Guard] Auto-returned orphaned GH₵ ${stuckAmt.toFixed(2)} hold to ${phone} (no active session for 45s).`);
+        }
+      } else {
+        ORPHAN_HOLD_FIRST_SEEN.delete(phone);
       }
     }
   }

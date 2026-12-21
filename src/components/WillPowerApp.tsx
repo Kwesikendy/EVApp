@@ -551,9 +551,33 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
   useEffect(() => {
     refreshPlatform();
-    const interval = window.setInterval(() => refreshPlatform(), 3000);
+    const interval = window.setInterval(() => refreshPlatform(), 2000);
     return () => window.clearInterval(interval);
   }, [driver?.phoneNumber]);
+
+  // Smooth 1-second live progress tick between server polls so kWh, GH₵ cost, and % glide 1% -> 2% -> 3%
+  useEffect(() => {
+    if (!activeSession || activeSession.status !== 'Charging') return;
+    const tick = window.setInterval(() => {
+      setActiveSession((prev) => {
+        if (!prev || prev.status !== 'Charging') return prev;
+        const rate = prev.tariffPerKwh || 5.0;
+        let nextKwh = prev.kwhDelivered;
+        if (prev.currentPowerKw > 0.5) {
+          const added = prev.currentPowerKw / 3600;
+          const candidate = Number((prev.kwhDelivered + added).toFixed(3));
+          nextKwh = prev.targetKwh && prev.targetKwh > 0 ? Math.min(prev.targetKwh, candidate) : candidate;
+        }
+        return {
+          ...prev,
+          elapsedSeconds: prev.elapsedSeconds + 1,
+          kwhDelivered: nextKwh,
+          accruedCost: Number((nextKwh * rate).toFixed(2)),
+        };
+      });
+    }, 1000);
+    return () => window.clearInterval(tick);
+  }, [activeSession?.sessionId, activeSession?.status]);
 
   useEffect(() => {
     if (!driver) return;
@@ -1930,8 +1954,15 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                         <div>
                           {activeSession.targetKwh && activeSession.targetKwh > 0 ? (
                             <>
-                              <strong>{activeSession.kwhDelivered.toFixed(2)}</strong>
-                              <span>of {activeSession.targetKwh.toFixed(2)} kWh</span>
+                              <strong>
+                                {Math.min(
+                                  100,
+                                  Math.round((activeSession.kwhDelivered / activeSession.targetKwh) * 100)
+                                )}%
+                              </strong>
+                              <span>
+                                {activeSession.kwhDelivered.toFixed(2)} / {activeSession.targetKwh.toFixed(2)} kWh
+                              </span>
                             </>
                           ) : (
                             <>

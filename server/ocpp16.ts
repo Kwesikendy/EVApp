@@ -406,6 +406,7 @@ export interface Ocpp16EngineContext {
     chargeBoxId?: string;
     connectorId?: number;
     transactionId?: number;
+    idTag?: string;
     reason: OcppStopReason;
     meterStopWh?: number;
   }) => { session: ActiveTelemetrySession | null; totalCostGhs: number };
@@ -1223,6 +1224,7 @@ export class Ocpp16Engine {
             chargeBoxId,
             connectorId: stopMeta?.connectorId,
             transactionId: txId,
+            idTag: payload.idTag ? String(payload.idTag) : undefined,
             reason,
             meterStopWh,
           });

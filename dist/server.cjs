@@ -3761,6 +3761,7 @@ var Ocpp16Engine = class {
             chargeBoxId,
             connectorId: stopMeta?.connectorId,
             transactionId: txId,
+            idTag: payload.idTag ? String(payload.idTag) : void 0,
             reason,
             meterStopWh
           });
@@ -5039,6 +5040,8 @@ var OCPP_LOGS = [
   }
 ];
 var SIMULATION_SPEED = 1;
+var REAL_METER_ANCHORS = /* @__PURE__ */ new Map();
+var ORPHAN_HOLD_FIRST_SEEN = /* @__PURE__ */ new Map();
 var ocpp16Engine = new Ocpp16Engine({
   getStations: () => STATIONS,
   getActiveSession: (chargeBoxId, connectorId, transactionId) => findActiveSession({ chargeBoxId, connectorId, transactionId, strict: true }),
@@ -5095,6 +5098,7 @@ var ocpp16Engine = new Ocpp16Engine({
     }
   },
   onMeterValuesUpdate: (session) => {
+    REAL_METER_ANCHORS.set(session.sessionId, { kwh: session.kwhDelivered, atMs: Date.now() });
     persistActiveSession(session, Array.from(ACTIVE_SESSIONS.values()), false);
     checkAndTriggerTargetAutoStop(session);
   },
@@ -5184,11 +5188,25 @@ var ocpp16Engine = new Ocpp16Engine({
     putActiveSession(created);
     return created;
   },
-  onRemoteStopSession: ({ chargeBoxId, connectorId, transactionId, reason, meterStopWh }) => {
+  onRemoteStopSession: ({ chargeBoxId, connectorId, transactionId, idTag, reason, meterStopWh }) => {
     const target = findActiveSession({ chargeBoxId, connectorId, transactionId, strict: true });
     if (!target) {
+      const m = String(idTag || "").match(/^WP(\d{9})$/);
+      if (m) {
+        const phone = `+233${m[1]}`;
+        const u = getUserProfile(phone);
+        if (u && (u.heldEscrow || 0) > 0) {
+          settleAndReleaseEscrow(phone, 0, u.heldEscrow, {
+            sessionId: `fault-release-${transactionId || Date.now()}`,
+            kwhDelivered: 0,
+            stationName: chargeBoxId === "CL-KSI-002" ? "Wilpower Station 2" : "Wilpower Station 1"
+          });
+          console.log(`[Escrow Guard] Released stuck GH\u20B5 ${u.heldEscrow.toFixed(2)} hold for ${phone} after unmatched StopTransaction (${reason}).`);
+        }
+      }
       return { session: null, totalCostGhs: 0 };
     }
+    REAL_METER_ANCHORS.delete(target.sessionId);
     const result = finalizeAndSettleSession(target, reason, meterStopWh);
     return { session: result.session, totalCostGhs: result.actualCost };
   }
@@ -5222,6 +5240,16 @@ setInterval(() => {
         );
       }
       session.accruedCost = +(session.kwhDelivered * rate).toFixed(2);
+    } else if (session.currentPowerKw > 0.5) {
+      const anchor = REAL_METER_ANCHORS.get(session.sessionId);
+      const baseKwh = anchor ? anchor.kwh : session.kwhDelivered;
+      const secsSinceAnchor = anchor ? Math.min(12, Math.max(0, (Date.now() - anchor.atMs) / 1e3)) : 1;
+      const estimatedKwh = Number((baseKwh + session.currentPowerKw * secsSinceAnchor / 3600).toFixed(3));
+      const boundedKwh = session.targetKwh ? Math.min(session.targetKwh, estimatedKwh) : estimatedKwh;
+      if (boundedKwh > session.kwhDelivered) {
+        session.kwhDelivered = boundedKwh;
+        session.accruedCost = Number((session.kwhDelivered * rate).toFixed(2));
+      }
     }
     if (session.targetKwh && session.currentPowerKw > 0) {
       const remKwh = Math.max(0, session.targetKwh - session.kwhDelivered);
@@ -5247,6 +5275,32 @@ setInterval(() => {
       });
       if (session.meterValuesLog.length > 30) {
         session.meterValuesLog.shift();
+      }
+    }
+  }
+  if (Math.floor(Date.now() / 1e3) % 15 === 0) {
+    const activePhones = new Set(
+      Array.from(ACTIVE_SESSIONS.values()).map((s) => s.driverPhone ? normalizeGhanaPhoneNumber(s.driverPhone) : "").filter(Boolean)
+    );
+    const nowMs = Date.now();
+    for (const u of getAllUsers()) {
+      const phone = normalizeGhanaPhoneNumber(u.phoneNumber);
+      if ((u.heldEscrow || 0) > 0 && !activePhones.has(phone)) {
+        const firstSeen = ORPHAN_HOLD_FIRST_SEEN.get(phone);
+        if (!firstSeen) {
+          ORPHAN_HOLD_FIRST_SEEN.set(phone, nowMs);
+        } else if (nowMs - firstSeen >= 45e3) {
+          const stuckAmt = u.heldEscrow;
+          settleAndReleaseEscrow(phone, 0, stuckAmt, {
+            sessionId: `auto-release-${nowMs}`,
+            kwhDelivered: 0,
+            stationName: "Wilpower Station 1"
+          });
+          ORPHAN_HOLD_FIRST_SEEN.delete(phone);
+          console.log(`[Escrow Guard] Auto-returned orphaned GH\u20B5 ${stuckAmt.toFixed(2)} hold to ${phone} (no active session for 45s).`);
+        }
+      } else {
+        ORPHAN_HOLD_FIRST_SEEN.delete(phone);
       }
     }
   }

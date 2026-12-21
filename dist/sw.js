@@ -1,5 +1,5 @@
-// Wilpower cache v24 - MySQL-persisted active sessions across restarts + live MeterValues auto-recovery.
-const CACHE_NAME = 'wilpower-pwa-v24';
+// Wilpower cache v25 - smooth 1s live charging progress calibrated to DC meter + orphaned escrow auto-refund on fault.
+const CACHE_NAME = 'wilpower-pwa-v25';
 
 const STATIC_ASSETS = [
   '/',
