@@ -1,5 +1,5 @@
-// Wilpower cache v23 - cleaner Completed charges table, filtered failed handshakes, station rename cleanup.
-const CACHE_NAME = 'wilpower-pwa-v23';
+// Wilpower cache v24 - MySQL-persisted active sessions across restarts + live MeterValues auto-recovery.
+const CACHE_NAME = 'wilpower-pwa-v24';
 
 const STATIC_ASSETS = [
   '/',

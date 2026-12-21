@@ -51,6 +51,11 @@ import {
   rollbackImportBatch,
 } from './server/chargerLedger';
 import {
+  initActiveSessionsStore,
+  persistActiveSession,
+  removePersistedActiveSession,
+} from './server/activeSessionsStore';
+import {
   initSupportStore,
   createSupportTicket,
   getDriverTickets,
@@ -396,15 +401,17 @@ function syncPrimaryActiveSession(): void {
   ACTIVE_SESSION = iter.done ? null : iter.value;
 }
 
-function putActiveSession(session: ActiveTelemetrySession): void {
+function putActiveSession(session: ActiveTelemetrySession, forcePersist = true): void {
   ACTIVE_SESSIONS.set(sessionMapKey(session.stationId, session.connectorId), session);
   ACTIVE_SESSION = session;
+  persistActiveSession(session, Array.from(ACTIVE_SESSIONS.values()), forcePersist);
 }
 
 function deleteActiveSession(session: ActiveTelemetrySession | null | undefined): void {
   if (!session) return;
   ACTIVE_SESSIONS.delete(sessionMapKey(session.stationId, session.connectorId));
   syncPrimaryActiveSession();
+  removePersistedActiveSession(session.sessionId, Array.from(ACTIVE_SESSIONS.values()));
 }
 
 function findActiveSession(opts: {
@@ -750,6 +757,7 @@ const ocpp16Engine = new Ocpp16Engine({
     }
   },
   onMeterValuesUpdate: (session) => {
+    persistActiveSession(session, Array.from(ACTIVE_SESSIONS.values()), false);
     checkAndTriggerTargetAutoStop(session);
   },
   getLogs: () => OCPP_LOGS,
@@ -789,6 +797,7 @@ const ocpp16Engine = new Ocpp16Engine({
       existing.transactionId = transactionId;
       existing.idTag = idTag || existing.idTag;
       existing.status = 'Charging';
+      persistActiveSession(existing, Array.from(ACTIVE_SESSIONS.values()), true);
       return existing;
     }
 
@@ -2796,6 +2805,12 @@ async function startServer() {
   await initChargingLedgerStore(getAllUsers());
   await initChargerLedgerStore();
   ocpp16Engine.seedTransactionCounter(getHighestRecordedTransactionId());
+  const restoredSessions = await initActiveSessionsStore();
+  for (const ses of restoredSessions) {
+    ACTIVE_SESSIONS.set(sessionMapKey(ses.stationId, ses.connectorId), ses);
+    ocpp16Engine.restoreActiveSessionMeta(ses);
+  }
+  syncPrimaryActiveSession();
   await initSupportStore();
   const httpServer = http.createServer(app);
 

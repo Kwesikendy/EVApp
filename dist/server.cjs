@@ -38,8 +38,8 @@ module.exports = __toCommonJS(server_exports);
 var import_config = require("dotenv/config");
 var import_http = __toESM(require("http"), 1);
 var import_express = __toESM(require("express"), 1);
-var import_path6 = __toESM(require("path"), 1);
-var import_fs6 = __toESM(require("fs"), 1);
+var import_path7 = __toESM(require("path"), 1);
+var import_fs7 = __toESM(require("fs"), 1);
 
 // server/auth.ts
 var import_pg = require("pg");
@@ -2031,10 +2031,126 @@ function buildOutletMeterSummary() {
   return out.sort((a, b) => a.key.localeCompare(b.key));
 }
 
-// server/support.ts
+// server/activeSessionsStore.ts
 var import_fs4 = __toESM(require("fs"), 1);
 var import_os4 = __toESM(require("os"), 1);
 var import_path4 = __toESM(require("path"), 1);
+var DATA_DIR4 = process.env.VERCEL ? import_path4.default.join("/tmp", "xcharge-data") : process.cwd().includes("hbuilds") ? import_path4.default.join(import_os4.default.homedir(), ".wilpower-data") : import_path4.default.join(process.cwd(), "data");
+var ACTIVE_FILE = import_path4.default.join(DATA_DIR4, "active-sessions.json");
+var MAX_SESSION_AGE_MS = 8 * 60 * 60 * 1e3;
+var lastCloudSyncAt = /* @__PURE__ */ new Map();
+function writeDiskSnapshot(sessions) {
+  try {
+    if (!import_fs4.default.existsSync(DATA_DIR4)) import_fs4.default.mkdirSync(DATA_DIR4, { recursive: true });
+    const tmp = `${ACTIVE_FILE}.tmp`;
+    import_fs4.default.writeFileSync(tmp, JSON.stringify(sessions, null, 2), "utf-8");
+    import_fs4.default.renameSync(tmp, ACTIVE_FILE);
+  } catch (err) {
+    console.warn("[Active Sessions] Disk save warning:", err?.message || err);
+  }
+}
+function readDiskSnapshot() {
+  try {
+    if (!import_fs4.default.existsSync(ACTIVE_FILE)) return [];
+    const parsed = JSON.parse(import_fs4.default.readFileSync(ACTIVE_FILE, "utf-8"));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+async function initActiveSessionsStore() {
+  const loaded = /* @__PURE__ */ new Map();
+  const now = Date.now();
+  for (const s of readDiskSnapshot()) {
+    if (s?.sessionId && s.status === "Charging" && now - (s.startTime || 0) < MAX_SESSION_AGE_MS) {
+      loaded.set(s.sessionId, s);
+    }
+  }
+  const { mysql: mysql4, pg } = getLedgerSqlPools();
+  try {
+    if (mysql4) {
+      await mysql4.query(`
+        CREATE TABLE IF NOT EXISTS wilpower_active_sessions (
+          id VARCHAR(128) PRIMARY KEY,
+          data LONGTEXT NOT NULL,
+          updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+      `);
+      const [rows] = await mysql4.query("SELECT id, data FROM wilpower_active_sessions");
+      for (const row of rows || []) {
+        const s = typeof row.data === "string" ? JSON.parse(row.data) : row.data;
+        if (s?.sessionId && s.status === "Charging" && now - (s.startTime || 0) < MAX_SESSION_AGE_MS) {
+          loaded.set(s.sessionId, s);
+        } else if (row?.id) {
+          void mysql4.query("DELETE FROM wilpower_active_sessions WHERE id = ?", [row.id]).catch(() => {
+          });
+        }
+      }
+    } else if (pg) {
+      await pg.query(`
+        CREATE TABLE IF NOT EXISTS wilpower_active_sessions (
+          id TEXT PRIMARY KEY,
+          data JSONB NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      const res = await pg.query("SELECT id, data FROM wilpower_active_sessions");
+      for (const row of res.rows || []) {
+        const s = row.data;
+        if (s?.sessionId && s.status === "Charging" && now - (s.startTime || 0) < MAX_SESSION_AGE_MS) {
+          loaded.set(s.sessionId, s);
+        }
+      }
+    }
+    const list = Array.from(loaded.values());
+    if (list.length > 0) {
+      console.log(`[Active Sessions] Restored ${list.length} live charging session(s) across server restart.`);
+    }
+    return list;
+  } catch (err) {
+    console.warn("[Active Sessions] Cloud init warning:", err?.message || err);
+    return Array.from(loaded.values());
+  }
+}
+function persistActiveSession(session, allActive, forceImmediate = false) {
+  const now = Date.now();
+  const prev = lastCloudSyncAt.get(session.sessionId) || 0;
+  if (!forceImmediate && now - prev < 5e3) return;
+  lastCloudSyncAt.set(session.sessionId, now);
+  writeDiskSnapshot(allActive);
+  const { mysql: mysql4, pg } = getLedgerSqlPools();
+  const json = JSON.stringify(session);
+  if (mysql4) {
+    void mysql4.query(
+      `INSERT INTO wilpower_active_sessions (id, data)
+         VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = CURRENT_TIMESTAMP`,
+      [session.sessionId, json]
+    ).catch((err) => console.warn("[Active Sessions] MySQL upsert warning:", err?.message || err));
+  } else if (pg) {
+    void pg.query(
+      `INSERT INTO wilpower_active_sessions (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+      [session.sessionId, json]
+    ).catch((err) => console.warn("[Active Sessions] Postgres upsert warning:", err?.message || err));
+  }
+}
+function removePersistedActiveSession(sessionId, allRemaining) {
+  lastCloudSyncAt.delete(sessionId);
+  writeDiskSnapshot(allRemaining);
+  const { mysql: mysql4, pg } = getLedgerSqlPools();
+  if (mysql4) {
+    void mysql4.query("DELETE FROM wilpower_active_sessions WHERE id = ?", [sessionId]).catch((err) => console.warn("[Active Sessions] MySQL delete warning:", err?.message || err));
+  } else if (pg) {
+    void pg.query("DELETE FROM wilpower_active_sessions WHERE id = $1", [sessionId]).catch((err) => console.warn("[Active Sessions] Postgres delete warning:", err?.message || err));
+  }
+}
+
+// server/support.ts
+var import_fs5 = __toESM(require("fs"), 1);
+var import_os5 = __toESM(require("os"), 1);
+var import_path5 = __toESM(require("path"), 1);
 var import_pg3 = require("pg");
 var import_promise3 = __toESM(require("mysql2/promise"), 1);
 var VALID_CATEGORIES = [
@@ -2044,8 +2160,8 @@ var VALID_CATEGORIES = [
   "Station Hardware",
   "General Inquiry"
 ];
-var DATA_DIR4 = process.env.VERCEL ? import_path4.default.join("/tmp", "xcharge-data") : process.cwd().includes("hbuilds") ? import_path4.default.join(import_os4.default.homedir(), ".wilpower-data") : import_path4.default.join(process.cwd(), "data");
-var TICKETS_FILE = import_path4.default.join(DATA_DIR4, "support-tickets.json");
+var DATA_DIR5 = process.env.VERCEL ? import_path5.default.join("/tmp", "xcharge-data") : process.cwd().includes("hbuilds") ? import_path5.default.join(import_os5.default.homedir(), ".wilpower-data") : import_path5.default.join(process.cwd(), "data");
+var TICKETS_FILE = import_path5.default.join(DATA_DIR5, "support-tickets.json");
 var TICKETS_DB = /* @__PURE__ */ new Map();
 function cleanEnv3(val) {
   return (val || "").replace(/^["']|["']$/g, "").trim();
@@ -2102,8 +2218,8 @@ function ensurePgPool3() {
 }
 function loadTicketsFromDisk() {
   try {
-    if (!import_fs4.default.existsSync(TICKETS_FILE)) return;
-    const raw = import_fs4.default.readFileSync(TICKETS_FILE, "utf-8");
+    if (!import_fs5.default.existsSync(TICKETS_FILE)) return;
+    const raw = import_fs5.default.readFileSync(TICKETS_FILE, "utf-8");
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
       for (const item of parsed) {
@@ -2119,11 +2235,11 @@ function loadTicketsFromDisk() {
 loadTicketsFromDisk();
 function saveTicketsToDisk() {
   try {
-    if (!import_fs4.default.existsSync(DATA_DIR4)) {
-      import_fs4.default.mkdirSync(DATA_DIR4, { recursive: true });
+    if (!import_fs5.default.existsSync(DATA_DIR5)) {
+      import_fs5.default.mkdirSync(DATA_DIR5, { recursive: true });
     }
     const list = Array.from(TICKETS_DB.values());
-    import_fs4.default.writeFileSync(TICKETS_FILE, JSON.stringify(list, null, 2), "utf-8");
+    import_fs5.default.writeFileSync(TICKETS_FILE, JSON.stringify(list, null, 2), "utf-8");
   } catch (err) {
     console.error("[Wilpower Support DB] Failed to persist local tickets:", err?.message || err);
   }
@@ -2393,10 +2509,10 @@ function parseMetadata(value) {
   }
   return {};
 }
-async function paystackRequest(path7, init) {
+async function paystackRequest(path8, init) {
   const key = secretKey();
   if (!key) throw new Error("PAYSTACK_SECRET_KEY is not configured on the server.");
-  const response = await fetch(`${PAYSTACK_API_URL}${path7}`, {
+  const response = await fetch(`${PAYSTACK_API_URL}${path8}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${key}`,
@@ -2541,14 +2657,14 @@ function settlePaystackTransaction(transaction) {
 
 // server/admin.ts
 var import_crypto3 = __toESM(require("crypto"), 1);
-var import_fs5 = __toESM(require("fs"), 1);
-var import_path5 = __toESM(require("path"), 1);
+var import_fs6 = __toESM(require("fs"), 1);
+var import_path6 = __toESM(require("path"), 1);
 var ADMIN_COOKIE = "wilpower_admin_session";
 var SESSION_TTL_SECONDS = 60 * 60 * 8;
 var DEFAULT_ADMIN_EMAIL = "admin@wilpower.local";
 var DEFAULT_ADMIN_PASSWORD = "WilpowerLocalAdmin!2026";
-var ADMIN_DATA_DIR = process.env.VERCEL ? import_path5.default.join("/tmp", "xcharge-data") : import_path5.default.join(process.cwd(), "data");
-var ADMIN_PASSWORD_FILE = import_path5.default.join(ADMIN_DATA_DIR, "admin-password.json");
+var ADMIN_DATA_DIR = process.env.VERCEL ? import_path6.default.join("/tmp", "xcharge-data") : import_path6.default.join(process.cwd(), "data");
+var ADMIN_PASSWORD_FILE = import_path6.default.join(ADMIN_DATA_DIR, "admin-password.json");
 function isProduction() {
   return process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
 }
@@ -2569,8 +2685,8 @@ function configuredCredentials() {
 }
 function readPasswordOverride() {
   try {
-    if (!import_fs5.default.existsSync(ADMIN_PASSWORD_FILE)) return null;
-    const value = JSON.parse(import_fs5.default.readFileSync(ADMIN_PASSWORD_FILE, "utf8"));
+    if (!import_fs6.default.existsSync(ADMIN_PASSWORD_FILE)) return null;
+    const value = JSON.parse(import_fs6.default.readFileSync(ADMIN_PASSWORD_FILE, "utf8"));
     return value?.salt && value?.hash ? value : null;
   } catch {
     return null;
@@ -2606,8 +2722,8 @@ function hasConfiguredPasswordOverride() {
 function savePasswordOverride(password) {
   const hashed = hashPassword(password);
   try {
-    if (!import_fs5.default.existsSync(ADMIN_DATA_DIR)) import_fs5.default.mkdirSync(ADMIN_DATA_DIR, { recursive: true });
-    import_fs5.default.writeFileSync(ADMIN_PASSWORD_FILE, JSON.stringify({ ...hashed, changedAt: (/* @__PURE__ */ new Date()).toISOString() }, null, 2), "utf8");
+    if (!import_fs6.default.existsSync(ADMIN_DATA_DIR)) import_fs6.default.mkdirSync(ADMIN_DATA_DIR, { recursive: true });
+    import_fs6.default.writeFileSync(ADMIN_PASSWORD_FILE, JSON.stringify({ ...hashed, changedAt: (/* @__PURE__ */ new Date()).toISOString() }, null, 2), "utf8");
     return true;
   } catch (error) {
     console.error("[Admin Auth] Could not persist password change:", error);
@@ -3014,6 +3130,27 @@ var Ocpp16Engine = class {
   }
   getLastKnownMeterWh(chargeBoxId, connectorId) {
     return this.lastKnownMeterWh.get(`${this.normalizeChargeBoxId(chargeBoxId)}:${connectorId}`);
+  }
+  restoreActiveSessionMeta(session) {
+    const boxId = this.normalizeChargeBoxId(session.stationId);
+    const connId = session.connectorId || 1;
+    if (session.transactionId) {
+      this.txMeta.set(session.transactionId, {
+        connectorId: connId,
+        meterStartWh: session.meterStartWh || 0,
+        replay: false
+      });
+      this.lastTransactionByConnector.set(`${boxId}:${connId}`, session.transactionId);
+      if (session.transactionId > this.nextTransactionId) {
+        this.nextTransactionId = session.transactionId;
+      }
+    }
+    const station = this.findStation(boxId);
+    const conn = station?.connectors.find((c) => c.connectorId === connId);
+    if (conn) {
+      conn.status = "Charging";
+      conn.errorCode = "NoError";
+    }
   }
   seedTransactionCounter(highestSeen) {
     if (Number.isFinite(highestSeen) && highestSeen > this.nextTransactionId) {
@@ -3475,7 +3612,7 @@ var Ocpp16Engine = class {
       case "MeterValues": {
         const mvConnectorId = Number(payload.connectorId ?? 0) || void 0;
         const mvTransactionId = payload.transactionId ? Number(payload.transactionId) : void 0;
-        const active = this.ctx.getActiveSession(chargeBoxId, mvConnectorId, mvTransactionId);
+        let active = this.ctx.getActiveSession(chargeBoxId, mvConnectorId, mvTransactionId);
         let sampledVoltageV;
         let sampledCurrentA;
         let sampledPowerKw;
@@ -3553,6 +3690,26 @@ var Ocpp16Engine = class {
               }
             }
           }
+        }
+        if (!active && isRealHardware && station && mvConnectorId && mvTransactionId && (sampledPowerKw !== void 0 && sampledPowerKw > 0.5 || sampledCurrentA !== void 0 && sampledCurrentA > 1) && this.ctx.onRemoteStartSession) {
+          active = this.ctx.onRemoteStartSession({
+            station,
+            connectorId: mvConnectorId,
+            idTag: "RECOVERED",
+            transactionId: mvTransactionId
+          });
+          active.isRealHardware = true;
+          if (sampledPowerKw !== void 0) active.currentPowerKw = sampledPowerKw;
+          if (sampledVoltageV !== void 0) active.voltageV = sampledVoltageV;
+          if (sampledCurrentA !== void 0) active.currentA = sampledCurrentA;
+          if (sampledSoc !== void 0) active.currentSocPercent = sampledSoc;
+          if (sampledTempC !== void 0) active.temperatureC = sampledTempC;
+          this.lastTransactionByConnector.set(`${chargeBoxId}:${mvConnectorId}`, mvTransactionId);
+          this.txMeta.set(mvTransactionId, {
+            connectorId: mvConnectorId,
+            meterStartWh: active.meterStartWh || 0,
+            replay: false
+          });
         }
         if (active) {
           if (station && mvConnectorId) {
@@ -4419,7 +4576,7 @@ app.use((req, _res, next) => {
   }
   next();
 });
-var publicDir = import_path6.default.join(process.cwd(), "public");
+var publicDir = import_path7.default.join(process.cwd(), "public");
 app.use(import_express.default.static(publicDir));
 app.get(
   [
@@ -4429,11 +4586,11 @@ app.get(
   ],
   (_req, res) => {
     const candidateFiles = [
-      import_path6.default.join(publicDir, "electric_vehicle_charging.mp4"),
-      import_path6.default.join(publicDir, "electric vehical charging.mp4")
+      import_path7.default.join(publicDir, "electric_vehicle_charging.mp4"),
+      import_path7.default.join(publicDir, "electric vehical charging.mp4")
     ];
     for (const file of candidateFiles) {
-      if (import_fs6.default.existsSync(file)) {
+      if (import_fs7.default.existsSync(file)) {
         return res.sendFile(file);
       }
     }
@@ -4442,10 +4599,10 @@ app.get(
 );
 app.post("/api/upload-video", import_express.default.raw({ type: "*/*", limit: "100mb" }), (req, res) => {
   try {
-    const target1 = import_path6.default.join(publicDir, "electric_vehicle_charging.mp4");
-    const target2 = import_path6.default.join(publicDir, "electric vehical charging.mp4");
-    import_fs6.default.writeFileSync(target1, req.body);
-    import_fs6.default.writeFileSync(target2, req.body);
+    const target1 = import_path7.default.join(publicDir, "electric_vehicle_charging.mp4");
+    const target2 = import_path7.default.join(publicDir, "electric vehical charging.mp4");
+    import_fs7.default.writeFileSync(target1, req.body);
+    import_fs7.default.writeFileSync(target2, req.body);
     res.json({ success: true, url: "/electric_vehicle_charging.mp4" });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -4636,14 +4793,16 @@ function syncPrimaryActiveSession() {
   const iter = ACTIVE_SESSIONS.values().next();
   ACTIVE_SESSION = iter.done ? null : iter.value;
 }
-function putActiveSession(session) {
+function putActiveSession(session, forcePersist = true) {
   ACTIVE_SESSIONS.set(sessionMapKey(session.stationId, session.connectorId), session);
   ACTIVE_SESSION = session;
+  persistActiveSession(session, Array.from(ACTIVE_SESSIONS.values()), forcePersist);
 }
 function deleteActiveSession(session) {
   if (!session) return;
   ACTIVE_SESSIONS.delete(sessionMapKey(session.stationId, session.connectorId));
   syncPrimaryActiveSession();
+  removePersistedActiveSession(session.sessionId, Array.from(ACTIVE_SESSIONS.values()));
 }
 function findActiveSession(opts = {}) {
   const all = Array.from(ACTIVE_SESSIONS.values());
@@ -4936,6 +5095,7 @@ var ocpp16Engine = new Ocpp16Engine({
     }
   },
   onMeterValuesUpdate: (session) => {
+    persistActiveSession(session, Array.from(ACTIVE_SESSIONS.values()), false);
     checkAndTriggerTargetAutoStop(session);
   },
   getLogs: () => OCPP_LOGS,
@@ -4970,6 +5130,7 @@ var ocpp16Engine = new Ocpp16Engine({
       existing.transactionId = transactionId;
       existing.idTag = idTag || existing.idTag;
       existing.status = "Charging";
+      persistActiveSession(existing, Array.from(ACTIVE_SESSIONS.values()), true);
       return existing;
     }
     const driverPhone = "";
@@ -6653,6 +6814,12 @@ async function startServer() {
   await initChargingLedgerStore(getAllUsers());
   await initChargerLedgerStore();
   ocpp16Engine.seedTransactionCounter(getHighestRecordedTransactionId());
+  const restoredSessions = await initActiveSessionsStore();
+  for (const ses of restoredSessions) {
+    ACTIVE_SESSIONS.set(sessionMapKey(ses.stationId, ses.connectorId), ses);
+    ocpp16Engine.restoreActiveSessionMeta(ses);
+  }
+  syncPrimaryActiveSession();
   await initSupportStore();
   const httpServer = import_http.default.createServer(app);
   attachOcpp16WebSocketServer(httpServer, ocpp16Engine);
@@ -6665,19 +6832,19 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const entryDir = process.argv[1] ? import_path6.default.dirname(import_path6.default.resolve(process.argv[1])) : process.cwd();
+    const entryDir = process.argv[1] ? import_path7.default.dirname(import_path7.default.resolve(process.argv[1])) : process.cwd();
     const candidateDistPaths = [
-      import_path6.default.join(entryDir, "dist"),
-      import_path6.default.resolve(entryDir, "..", "dist"),
-      import_path6.default.resolve(entryDir, "..", "public_html"),
-      import_path6.default.resolve(entryDir, "..", "public"),
-      import_path6.default.join(process.cwd(), "dist"),
-      import_path6.default.resolve(process.cwd(), "..", "dist")
+      import_path7.default.join(entryDir, "dist"),
+      import_path7.default.resolve(entryDir, "..", "dist"),
+      import_path7.default.resolve(entryDir, "..", "public_html"),
+      import_path7.default.resolve(entryDir, "..", "public"),
+      import_path7.default.join(process.cwd(), "dist"),
+      import_path7.default.resolve(process.cwd(), "..", "dist")
     ];
-    const distPath = candidateDistPaths.find((p) => import_fs6.default.existsSync(import_path6.default.join(p, "index.html"))) || candidateDistPaths[0];
+    const distPath = candidateDistPaths.find((p) => import_fs7.default.existsSync(import_path7.default.join(p, "index.html"))) || candidateDistPaths[0];
     app.use(import_express.default.static(distPath));
     app.get("*", (_req, res) => {
-      res.sendFile(import_path6.default.join(distPath, "index.html"));
+      res.sendFile(import_path7.default.join(distPath, "index.html"));
     });
   }
   httpServer.listen(PORT, "0.0.0.0", () => {

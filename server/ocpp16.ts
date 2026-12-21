@@ -462,6 +462,28 @@ export class Ocpp16Engine {
     return this.lastKnownMeterWh.get(`${this.normalizeChargeBoxId(chargeBoxId)}:${connectorId}`);
   }
 
+  public restoreActiveSessionMeta(session: ActiveTelemetrySession): void {
+    const boxId = this.normalizeChargeBoxId(session.stationId);
+    const connId = session.connectorId || 1;
+    if (session.transactionId) {
+      this.txMeta.set(session.transactionId, {
+        connectorId: connId,
+        meterStartWh: session.meterStartWh || 0,
+        replay: false,
+      });
+      this.lastTransactionByConnector.set(`${boxId}:${connId}`, session.transactionId);
+      if (session.transactionId > this.nextTransactionId) {
+        this.nextTransactionId = session.transactionId;
+      }
+    }
+    const station = this.findStation(boxId);
+    const conn = station?.connectors.find((c) => c.connectorId === connId);
+    if (conn) {
+      conn.status = 'Charging';
+      conn.errorCode = 'NoError';
+    }
+  }
+
   public seedTransactionCounter(highestSeen: number): void {
     if (Number.isFinite(highestSeen) && highestSeen > this.nextTransactionId) {
       this.nextTransactionId = highestSeen;
@@ -1032,7 +1054,7 @@ export class Ocpp16Engine {
       case 'MeterValues': {
         const mvConnectorId = Number(payload.connectorId ?? 0) || undefined;
         const mvTransactionId = payload.transactionId ? Number(payload.transactionId) : undefined;
-        const active = this.ctx.getActiveSession(chargeBoxId, mvConnectorId, mvTransactionId);
+        let active = this.ctx.getActiveSession(chargeBoxId, mvConnectorId, mvTransactionId);
         let sampledVoltageV: number | undefined;
         let sampledCurrentA: number | undefined;
         let sampledPowerKw: number | undefined;
@@ -1114,6 +1136,38 @@ export class Ocpp16Engine {
               }
             }
           }
+        }
+
+        // If real hardware is actively delivering power (>0.5 kW) and we don't have an active session in memory,
+        // auto-reconstruct it so the user and admin ALWAYS see the live session and can tap Stop Charging!
+        if (
+          !active &&
+          isRealHardware &&
+          station &&
+          mvConnectorId &&
+          mvTransactionId &&
+          ((sampledPowerKw !== undefined && sampledPowerKw > 0.5) ||
+            (sampledCurrentA !== undefined && sampledCurrentA > 1)) &&
+          this.ctx.onRemoteStartSession
+        ) {
+          active = this.ctx.onRemoteStartSession({
+            station,
+            connectorId: mvConnectorId,
+            idTag: 'RECOVERED',
+            transactionId: mvTransactionId,
+          });
+          active.isRealHardware = true;
+          if (sampledPowerKw !== undefined) active.currentPowerKw = sampledPowerKw;
+          if (sampledVoltageV !== undefined) active.voltageV = sampledVoltageV;
+          if (sampledCurrentA !== undefined) active.currentA = sampledCurrentA;
+          if (sampledSoc !== undefined) active.currentSocPercent = sampledSoc;
+          if (sampledTempC !== undefined) active.temperatureC = sampledTempC;
+          this.lastTransactionByConnector.set(`${chargeBoxId}:${mvConnectorId}`, mvTransactionId);
+          this.txMeta.set(mvTransactionId, {
+            connectorId: mvConnectorId,
+            meterStartWh: active.meterStartWh || 0,
+            replay: false,
+          });
         }
 
         if (active) {
