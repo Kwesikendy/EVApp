@@ -22,7 +22,7 @@ import type {
 export const MAXPOWER_VCP160_COMMISSIONING = {
   stationId: 'CL-KSI-001',
   internalId: 'st-01',
-  stationName: 'Greenwood Event Center Station 1',
+  stationName: 'Wilpower Station 1',
   locationAddress: 'Opoku Bandoh Plaza, Asokwa Newroad, Eastern Bypass, Kumasi',
   chargeBoxId: 'CL-KSI-001',
   factoryPileNumber: '19046744073709551615',
@@ -450,6 +450,38 @@ export class Ocpp16Engine {
   private sockets = new Map<string, ConnectedChargePointSocket>();
   private realHardwareMap = new Map<string, RealHardwareTelemetry>();
   private lastTransactionByConnector = new Map<string, number>();
+  private pendingRemoteStops = new Map<string, Array<{ transactionId: number; queuedAt: number }>>();
+  private offlineGraceTimers = new Map<string, NodeJS.Timeout>();
+  private pingIntervals = new Map<string, NodeJS.Timeout>();
+
+  public queueRemoteStop(rawChargeBoxId: string, transactionId: number): void {
+    const id = this.normalizeChargeBoxId(rawChargeBoxId);
+    const list = this.pendingRemoteStops.get(id) || [];
+    if (!list.some((item) => item.transactionId === transactionId)) {
+      list.push({ transactionId, queuedAt: Date.now() });
+      this.pendingRemoteStops.set(id, list);
+    }
+  }
+
+  public hasPendingRemoteStop(rawChargeBoxId: string): boolean {
+    const id = this.normalizeChargeBoxId(rawChargeBoxId);
+    return (this.pendingRemoteStops.get(id)?.length || 0) > 0;
+  }
+
+  private flushPendingRemoteStops(chargeBoxId: string): void {
+    const list = this.pendingRemoteStops.get(chargeBoxId);
+    if (!list || list.length === 0) return;
+    this.pendingRemoteStops.delete(chargeBoxId);
+    for (const item of list) {
+      if (Date.now() - item.queuedAt > 30 * 60 * 1000) continue;
+      console.log(`[OCPP Queue] Charger ${chargeBoxId} reconnected! Delivering queued RemoteStopTransaction (tx=${item.transactionId}).`);
+      this.dispatchCentralSystemCommand(chargeBoxId, 'RemoteStopTransaction', {
+        transactionId: item.transactionId,
+      }).catch((err) => {
+        console.warn('[OCPP Queue] Queued RemoteStop failed:', err?.message || err);
+      });
+    }
+  }
 
   public getLastTransactionId(rawChargeBoxId: string, connectorId?: number): number | undefined {
     const id = this.normalizeChargeBoxId(rawChargeBoxId);
@@ -515,39 +547,32 @@ export class Ocpp16Engine {
     return out;
   }
 
-  public startHeartbeatWatchdog(timeoutMs = 60000) {
+  public startHeartbeatWatchdog(timeoutMs = 180000) {
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
     this.watchdogTimer = setInterval(() => {
       this.checkHeartbeatTimeout(timeoutMs);
-    }, 5000);
+    }, 10000);
   }
 
-  public checkHeartbeatTimeout(timeoutMs = 60000) {
+  public checkHeartbeatTimeout(timeoutMs = 180000) {
     for (const t of this.realHardwareMap.values()) {
       if (!t.hasRealConnection) continue;
+      // Never mark a station offline while its TCP/WebSocket is still actively open
+      const liveSock = this.sockets.get(t.chargeBoxId);
+      if (liveSock && !liveSock.socket.destroyed) {
+        const lastSockMs = new Date(liveSock.lastSeenAt || liveSock.connectedAt).getTime();
+        if (Date.now() - lastSockMs <= timeoutMs) continue;
+      }
       const last = t.lastSeenAt || t.lastHeartbeat;
       if (!last) continue;
       const elapsed = Date.now() - new Date(last).getTime();
       if (elapsed <= timeoutMs) continue;
-      console.warn(`[OCPP Watchdog] Physical charger ${t.chargeBoxId} heartbeat timed out (${Math.round(elapsed / 1000)}s > 60s). Marking OFFLINE/Faulted.`);
+      console.warn(`[OCPP Watchdog] Charger ${t.chargeBoxId} silent for ${Math.round(elapsed / 1000)}s (> ${Math.round(timeoutMs / 1000)}s). Marking offline.`);
       t.hasRealConnection = false;
       const station = this.findStation(t.chargeBoxId);
-      if (station) {
+      if (station && (!liveSock || liveSock.socket.destroyed)) {
         station.isOnline = false;
-        station.connectors.forEach((cn) => {
-          cn.status = 'Faulted';
-          cn.errorCode = 'OtherError';
-          cn.info = 'Physical charger heartbeat timeout (>60s)';
-        });
       }
-      this.ctx.pushLog(
-        t.chargeBoxId,
-        'INCOMING',
-        'StatusNotification',
-        { status: 'Faulted', errorCode: 'OtherError', info: 'Heartbeat timeout > 60s. Physical charger disconnected.' },
-        2,
-        `watchdog-${Date.now()}`
-      );
     }
   }
 
@@ -564,7 +589,7 @@ export class Ocpp16Engine {
 
   constructor(ctx: Ocpp16EngineContext) {
     this.ctx = ctx;
-    this.startHeartbeatWatchdog(60000);
+    this.startHeartbeatWatchdog(180000);
   }
 
   public normalizeChargeBoxId(rawId: string): string {
@@ -796,16 +821,6 @@ export class Ocpp16Engine {
           currentTime: nowIso,
           interval: intervalSec,
         };
-        if (isRealHardware) {
-          setTimeout(() => {
-            if (this.sockets.has(chargeBoxId)) {
-              this.dispatchCentralSystemCommand(chargeBoxId, 'ChangeConfiguration', {
-                key: 'MeterValueSampleInterval',
-                value: '10',
-              }).catch(() => {});
-            }
-          }, 1500);
-        }
         break;
       }
 
@@ -1562,6 +1577,27 @@ export class Ocpp16Engine {
   ) {
     const chargeBoxId = this.normalizeChargeBoxId(rawChargeBoxId);
     const nowIso = new Date().toISOString();
+
+    // Cancel any pending offline grace timer from a brief 4G flicker
+    const existingGrace = this.offlineGraceTimers.get(chargeBoxId);
+    if (existingGrace) {
+      clearTimeout(existingGrace);
+      this.offlineGraceTimers.delete(chargeBoxId);
+    }
+
+    // Stop previous ping timer & close superseded socket cleanly
+    const prevPing = this.pingIntervals.get(chargeBoxId);
+    if (prevPing) {
+      clearInterval(prevPing);
+      this.pingIntervals.delete(chargeBoxId);
+    }
+    const prevSocket = this.sockets.get(chargeBoxId);
+    if (prevSocket && prevSocket.socket !== socket && !prevSocket.socket.destroyed) {
+      try {
+        prevSocket.socket.destroy();
+      } catch {}
+    }
+
     const record: ConnectedChargePointSocket = {
       chargeBoxId,
       pileNumber: rawChargeBoxId,
@@ -1574,9 +1610,11 @@ export class Ocpp16Engine {
     this.sockets.set(chargeBoxId, record);
 
     const telemetry = this.rh(chargeBoxId);
+    telemetry.hasRealConnection = true;
     telemetry.remoteAddress = remoteAddress;
     telemetry.subprotocol = subprotocol;
     telemetry.connectedAt = nowIso;
+    telemetry.lastSeenAt = nowIso;
     telemetry.socketCount = 1;
 
     const station = this.findStation(chargeBoxId);
@@ -1585,17 +1623,66 @@ export class Ocpp16Engine {
       station.lastHeartbeat = nowIso;
     }
 
+    // Keep-alive PING every 20s so Render proxy & Ghana 4G NAT never drop the charger during charging
+    const pingTimer = setInterval(() => {
+      if (socket.destroyed) {
+        clearInterval(pingTimer);
+        return;
+      }
+      try {
+        sendWebSocketFrame(socket, 0x09, Buffer.from('wp-ping'));
+      } catch {}
+    }, 20000);
+    this.pingIntervals.set(chargeBoxId, pingTimer);
+
+    // If a Stop command was queued while the charger briefly flickered, deliver it immediately on reconnect
+    setTimeout(() => {
+      if (this.sockets.get(chargeBoxId)?.socket === socket && !socket.destroyed) {
+        this.flushPendingRemoteStops(chargeBoxId);
+      }
+    }, 600);
+
     socket.on('close', () => {
       const current = this.sockets.get(chargeBoxId);
       if (current && current.socket === socket) {
         this.sockets.delete(chargeBoxId);
-        telemetry.socketCount = 0;
-        const target = this.findStation(chargeBoxId);
-        if (target) {
-          target.isOnline = false;
+        const pt = this.pingIntervals.get(chargeBoxId);
+        if (pt) {
+          clearInterval(pt);
+          this.pingIntervals.delete(chargeBoxId);
         }
+        telemetry.socketCount = 0;
+
+        // 15-second grace period before flipping UI to offline so brief 4G reconnects during charging are seamless
+        const graceTimer = setTimeout(() => {
+          this.offlineGraceTimers.delete(chargeBoxId);
+          const stillDisconnected = !this.sockets.has(chargeBoxId);
+          if (stillDisconnected) {
+            telemetry.hasRealConnection = false;
+            const target = this.findStation(chargeBoxId);
+            if (target) {
+              target.isOnline = false;
+            }
+          }
+        }, 15000);
+        this.offlineGraceTimers.set(chargeBoxId, graceTimer);
       }
     });
+  }
+
+  public touchSocketActivity(rawChargeBoxId: string) {
+    const chargeBoxId = this.normalizeChargeBoxId(rawChargeBoxId);
+    const nowIso = new Date().toISOString();
+    const sock = this.sockets.get(chargeBoxId);
+    if (sock) sock.lastSeenAt = nowIso;
+    const t = this.rh(chargeBoxId);
+    t.hasRealConnection = true;
+    t.lastSeenAt = nowIso;
+    const station = this.findStation(chargeBoxId);
+    if (station) {
+      station.isOnline = true;
+      station.lastHeartbeat = nowIso;
+    }
   }
 
   public handleRawWebSocketText(rawChargeBoxId: string, text: string, socket: Duplex) {
@@ -1755,11 +1842,14 @@ export function attachOcpp16WebSocketServer(httpServer: http.Server, engine: Ocp
     engine.registerWebSocketConnection(chargeBoxId, socket, remoteAddress, selectedSubprotocol || 'ocpp1.6');
 
     let buffer: Buffer = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
+    let fragmentedChunks: Buffer[] = [];
+    let fragmentedOpcode = 0;
 
     const processBuffer = () => {
       while (buffer.length >= 2) {
         const firstByte = buffer[0];
         const secondByte = buffer[1];
+        const fin = (firstByte & 0x80) !== 0;
         const opcode = firstByte & 0x0f;
         const isMasked = (secondByte & 0x80) !== 0;
         let payloadLen = secondByte & 0x7f;
@@ -1792,15 +1882,35 @@ export function attachOcpp16WebSocketServer(httpServer: http.Server, engine: Ocp
           }
         }
 
+        engine.touchSocketActivity(chargeBoxId!);
+
         if (opcode === 0x08) {
           sendWebSocketFrame(socket, 0x08, Buffer.alloc(0));
           socket.end();
           return;
         } else if (opcode === 0x09) {
           sendWebSocketFrame(socket, 0x0a, payload);
-        } else if (opcode === 0x01) {
-          const text = payload.toString('utf8');
-          engine.handleRawWebSocketText(chargeBoxId!, text, socket);
+        } else if (opcode === 0x0a) {
+          // PONG received - connection is alive
+        } else if (opcode === 0x01 || opcode === 0x02) {
+          if (fin) {
+            if (opcode === 0x01) {
+              engine.handleRawWebSocketText(chargeBoxId!, payload.toString('utf8'), socket);
+            }
+          } else {
+            fragmentedOpcode = opcode;
+            fragmentedChunks = [payload];
+          }
+        } else if (opcode === 0x00 && fragmentedChunks.length > 0) {
+          fragmentedChunks.push(payload);
+          if (fin) {
+            const full = Buffer.concat(fragmentedChunks);
+            fragmentedChunks = [];
+            if (fragmentedOpcode === 0x01) {
+              engine.handleRawWebSocketText(chargeBoxId!, full.toString('utf8'), socket);
+            }
+            fragmentedOpcode = 0;
+          }
         }
       }
     };

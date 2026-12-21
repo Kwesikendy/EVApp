@@ -198,7 +198,7 @@ const STATIONS: ChargingStation[] = [
     stationId: 'CL-KSI-001',
     chargeBoxId: 'CL-KSI-001',
     pileNumber: '19046744073709551615',
-    name: 'Greenwood Event Center Station 1',
+    name: 'Wilpower Station 1',
     imageUrl: '/stations/station-a.jpg?v=3',
     operator: 'ChargeLink GH',
     address: 'Opoku Bandoh Plaza, Asokwa Newroad, Eastern Bypass, Kumasi',
@@ -258,7 +258,7 @@ const STATIONS: ChargingStation[] = [
     stationId: 'CL-KSI-002',
     chargeBoxId: 'CL-KSI-002',
     pileNumber: 'CL-KSI-002',
-    name: 'Greenwood Event Center Station 2',
+    name: 'Wilpower Station 2',
     imageUrl: '/stations/station2-40kw.jpg?v=3',
     operator: 'ChargeLink GH',
     address: 'Opoku Bandoh Plaza, Asokwa Newroad, Eastern Bypass, Kumasi',
@@ -519,11 +519,12 @@ function checkAndTriggerTargetAutoStop(session: ActiveTelemetrySession): void {
     .getConnectedChargePoints()
     .some((cp) => cp.chargeBoxId === session.stationId);
 
+  const txId =
+    session.transactionId ||
+    ocpp16Engine.getLastTransactionId(session.stationId, session.connectorId) ||
+    1;
+
   if (hasRealSocket) {
-    const txId =
-      session.transactionId ||
-      ocpp16Engine.getLastTransactionId(session.stationId, session.connectorId) ||
-      1;
     console.log(
       `[OCPP Auto-Stop] Target reached on ${session.stationId} Outlet ${session.connectorId} (${session.kwhDelivered} kWh / GH₵ ${session.accruedCost}). Sending RemoteStopTransaction (tx=${txId}).`
     );
@@ -531,10 +532,15 @@ function checkAndTriggerTargetAutoStop(session: ActiveTelemetrySession): void {
       .dispatchCentralSystemCommand(session.stationId, 'RemoteStopTransaction', {
         transactionId: txId,
       })
+      .then((cmd) => {
+        if (!cmd.deliveredViaWebSocket) {
+          ocpp16Engine.queueRemoteStop(session.stationId, txId);
+        }
+      })
       .catch((err) => {
         console.warn('[OCPP Auto-Stop] RemoteStopTransaction dispatch warning:', err?.message || err);
+        ocpp16Engine.queueRemoteStop(session.stationId, txId);
       });
-    // Safety fallback: if hardware does not send StopTransaction within 8s, finalize cleanly so funds never remain held
     const sessionIdSnap = session.sessionId;
     setTimeout(() => {
       const stillOpen = findActiveSession({ sessionId: sessionIdSnap });
@@ -542,6 +548,9 @@ function checkAndTriggerTargetAutoStop(session: ActiveTelemetrySession): void {
         finalizeAndSettleSession(stillOpen, 'Remote');
       }
     }, 8000);
+  } else if (session.isRealHardware) {
+    ocpp16Engine.queueRemoteStop(session.stationId, txId);
+    finalizeAndSettleSession(session, 'Remote');
   } else {
     finalizeAndSettleSession(session, 'Remote');
   }
@@ -1005,12 +1014,65 @@ app.get('/api/admin/revenue', requireAdmin, (req, res) => {
   const rawPeriod = String(req.query.period || 'all').toLowerCase();
   const period: RevenuePeriod =
     rawPeriod === 'today' || rawPeriod === '7d' || rawPeriod === '30d' ? rawPeriod : 'all';
+  const connectedIds = ocpp16Engine.getConnectedChargePoints().map((cp) => cp.chargeBoxId);
   const payload = buildChargingRevenueDashboard(
     getAllUsers(),
     Array.from(ACTIVE_SESSIONS.values()),
-    period
+    period,
+    connectedIds
   );
   res.json(payload);
+});
+
+app.post('/api/admin/sessions/force-stop', requireAdmin, async (req, res) => {
+  const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+  const stationId = typeof req.body?.stationId === 'string' ? req.body.stationId.trim() : '';
+  const connectorId = req.body?.connectorId !== undefined ? Number(req.body.connectorId) : undefined;
+
+  const target = findActiveSession({
+    sessionId: sessionId || undefined,
+    stationId: stationId || undefined,
+    connectorId,
+  });
+  if (!target) {
+    res.status(404).json({ error: 'Active session not found.' });
+    return;
+  }
+
+  const txId =
+    target.transactionId ||
+    ocpp16Engine.getLastTransactionId(target.stationId, target.connectorId) ||
+    1;
+  const hasRealSocket = ocpp16Engine
+    .getConnectedChargePoints()
+    .some((cp) => cp.chargeBoxId === target.stationId);
+
+  let deliveredViaWebSocket = false;
+  if (hasRealSocket) {
+    try {
+      const cmd = await ocpp16Engine.dispatchCentralSystemCommand(
+        target.stationId,
+        'RemoteStopTransaction',
+        { transactionId: txId }
+      );
+      deliveredViaWebSocket = cmd.deliveredViaWebSocket;
+    } catch {}
+  }
+  if (!deliveredViaWebSocket) {
+    ocpp16Engine.queueRemoteStop(target.stationId, txId);
+  }
+
+  const settled = finalizeAndSettleSession(target, 'Remote');
+  res.json({
+    success: true,
+    deliveredViaWebSocket,
+    queuedForReconnect: !deliveredViaWebSocket,
+    actualCost: settled.actualCost,
+    refundedAmount: settled.refundedAmount,
+    message: deliveredViaWebSocket
+      ? `Stopped ${target.stationName} (${target.connectorLabel}). Charged GH₵ ${settled.actualCost.toFixed(2)}, returned GH₵ ${settled.refundedAmount.toFixed(2)}.`
+      : `Session settled (GH₵ ${settled.actualCost.toFixed(2)} charged, GH₵ ${settled.refundedAmount.toFixed(2)} returned). Stop command queued for charger reconnect.`,
+  });
 });
 
 app.get('/api/admin/stations', requireAdmin, (_req, res) => {
@@ -1309,17 +1371,28 @@ app.get('/api/stations', (req, res) => {
     results.sort((a, b) => (a.distanceKm || 0) - (b.distanceKm || 0));
   }
 
-  const normalizeStationAvailability = (st: (typeof STATIONS)[number]) =>
-    st.isOnline
-      ? st
-      : {
-          ...st,
-          connectors: st.connectors.map((c) => ({
-            ...c,
-            status: 'Unavailable' as const,
-            currentPowerKw: 0,
-          })),
-        };
+  const normalizeStationAvailability = (st: (typeof STATIONS)[number]) => {
+    const hasActiveOnStation = Array.from(ACTIVE_SESSIONS.values()).some(
+      (ses) => ses.stationId === st.stationId
+    );
+    if (st.isOnline || hasActiveOnStation) {
+      return {
+        ...st,
+        connectors: st.connectors.map((c) => {
+          const ses = ACTIVE_SESSIONS.get(sessionMapKey(st.stationId, c.connectorId));
+          return ses ? { ...c, status: 'Charging' as const } : c;
+        }),
+      };
+    }
+    return {
+      ...st,
+      connectors: st.connectors.map((c) => ({
+        ...c,
+        status: 'Unavailable' as const,
+        currentPowerKw: 0,
+      })),
+    };
+  };
 
   res.json(results.map(normalizeStationAvailability));
 });
@@ -2131,8 +2204,8 @@ app.post(['/api/ocpp/remote-stop', '/api/charge/stop'], async (req, res) => {
           .getConnectedChargePoints()
           .some((cp) => cp.chargeBoxId === targetStation.stationId);
         let deliveredViaWebSocket = false;
+        const txId = ocpp16Engine.getLastTransactionId(targetStation.stationId, reqConnectorId) || 1;
         if (hasSocket) {
-          const txId = ocpp16Engine.getLastTransactionId(targetStation.stationId, reqConnectorId) || 1;
           try {
             const cmd = await ocpp16Engine.dispatchCentralSystemCommand(
               targetStation.stationId,
@@ -2142,6 +2215,9 @@ app.post(['/api/ocpp/remote-stop', '/api/charge/stop'], async (req, res) => {
             deliveredViaWebSocket = cmd.deliveredViaWebSocket;
           } catch {}
         }
+        if (!deliveredViaWebSocket) {
+          ocpp16Engine.queueRemoteStop(targetStation.stationId, txId);
+        }
         const conn = targetStation.connectors.find((c) => c.connectorId === reqConnectorId);
         if (conn) {
           conn.status = 'Available';
@@ -2150,7 +2226,10 @@ app.post(['/api/ocpp/remote-stop', '/api/charge/stop'], async (req, res) => {
         res.json({
           success: true,
           deliveredViaWebSocket,
-          message: 'Stop command sent to the charger.',
+          queuedForReconnect: !deliveredViaWebSocket,
+          message: deliveredViaWebSocket
+            ? 'Stop command sent to the charger.'
+            : 'Stop command queued. The charger will stop immediately on reconnect.',
           wallet: getUserWallet(reqPhone),
         });
         return;
@@ -2168,21 +2247,25 @@ app.post(['/api/ocpp/remote-stop', '/api/charge/stop'], async (req, res) => {
   );
 
   // Send REAL OCPP 1.6J RemoteStopTransaction over live WebSocket to the physical charger
+  // If the charger briefly disconnected over 4G, queue the stop so it executes the instant it reconnects!
+  const stopTxId =
+    activeMatch.transactionId ||
+    (station ? ocpp16Engine.getLastTransactionId(station.stationId, activeMatch.connectorId) : undefined) ||
+    1;
   if (hasRealSocket && station) {
-    const txId =
-      activeMatch.transactionId ||
-      ocpp16Engine.getLastTransactionId(station.stationId, activeMatch.connectorId) ||
-      1;
     try {
       const cmd = await ocpp16Engine.dispatchCentralSystemCommand(
         station.stationId,
         'RemoteStopTransaction',
-        { transactionId: txId }
+        { transactionId: stopTxId }
       );
       deliveredViaWebSocket = cmd.deliveredViaWebSocket;
     } catch (err: any) {
       console.warn('[OCPP RemoteStop] WebSocket dispatch warning:', err?.message || err);
     }
+  }
+  if (!deliveredViaWebSocket && station && activeMatch.isRealHardware) {
+    ocpp16Engine.queueRemoteStop(station.stationId, stopTxId);
   }
 
   const settled = finalizeAndSettleSession(activeMatch, stopReason);

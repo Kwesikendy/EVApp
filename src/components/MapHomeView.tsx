@@ -317,16 +317,16 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
           {routeSummary ? (
             <span>
               <strong>{formatDuration(routeSummary.durationSeconds)}</strong> ·{' '}
-              {formatDistance(routeSummary.distanceMeters)} to Greenwood Hub
+              {formatDistance(routeSummary.distanceMeters)} to Wilpower Hub
             </span>
           ) : routeLoading ? (
-            <span>Mapping route to Greenwood Event Center...</span>
+            <span>Mapping route to Wilpower Hub...</span>
           ) : gpsState === 'denied' ? (
             <button type="button" className="wp-maphome-gps-btn" onClick={requestGps}>
               Tap to enable GPS route
             </button>
           ) : (
-            <span>Greenwood Event Center · Kumasi</span>
+            <span>Wilpower Charging Hub · Kumasi</span>
           )}
         </div>
 
@@ -344,7 +344,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
         <div className="wp-maphome-dock">
           <div className="wp-maphome-dock-info">
             <div>
-              <strong>Greenwood Event Center</strong>
+              <strong>Wilpower Charging Hub</strong>
               <span>
                 Opoku Bandoh Plaza, Kumasi · <b>GH₵ {tariff.toFixed(2)}/kWh</b>
               </span>
@@ -404,11 +404,11 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
               <span>Back to Map</span>
             </button>
             <span className="wp-maphome-sheet-badge">
-              {routeSummary ? `${formatDuration(routeSummary.durationSeconds)} · ${formatDistance(routeSummary.distanceMeters)}` : 'Greenwood Hub'}
+              {routeSummary ? `${formatDuration(routeSummary.durationSeconds)} · ${formatDistance(routeSummary.distanceMeters)}` : 'Wilpower Hub'}
             </span>
           </div>
 
-          {/* Station Switcher Pills — nothing pre-selected until the driver chooses */}
+          {/* Station Switcher Pills */}
           {stations.length > 1 && (
             <div className="wp-maphome-switcher" role="tablist" aria-label="Select charging station">
               {stations.map((st, idx) => {
@@ -426,7 +426,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                       onSelectStation(st.id, st.connectors[0]?.connectorId || 1);
                     }}
                   >
-                    <span>Station {idx + 1}</span>
+                    <span>Wilpower Station {idx + 1}</span>
                     <small>{st.connectors.length > 1 ? `${st.connectors.length} Outlets` : '1 Outlet'}</small>
                   </button>
                 );
@@ -438,7 +438,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
             <div className="wp-maphome-picker">
               <div className="wp-maphome-picker-head">
                 <h2>Choose a Charging Station</h2>
-                <p>Select Station 1 or Station 2 at Greenwood Event Center to continue.</p>
+                <p>Select Wilpower Station 1 or Wilpower Station 2 to continue.</p>
               </div>
               <div className="wp-maphome-picker-grid">
                 {stations.map((st, idx) => {
@@ -465,7 +465,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                       </div>
                       <div className="wp-maphome-pick-body">
                         <div className="wp-maphome-pick-top">
-                          <strong>Station {idx + 1}</strong>
+                          <strong>Wilpower Station {idx + 1}</strong>
                           <span
                             className={`wp-maphome-status ${
                               !st.isOnline ? 'is-offline' : allBusy ? 'is-in-use' : 'is-online'

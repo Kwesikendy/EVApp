@@ -1,5 +1,5 @@
-// Wilpower cache v19 — Admin Charging Revenue & Paystack Reconciliation Dashboard.
-const CACHE_NAME = 'wilpower-pwa-v19';
+// Wilpower cache v20 - Reliable charger sessions, Money Flow audit trail, Wilpower Station 1 & 2, anti-AI polish.
+const CACHE_NAME = 'wilpower-pwa-v20';
 
 const STATIC_ASSETS = [
   '/',

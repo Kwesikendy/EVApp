@@ -337,7 +337,6 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
       <div className="wp-modal wp-qr-modal">
         <div className="wp-modal-heading">
           <div>
-            <span className="wp-kicker">WILPOWER SCAN-TO-CHARGE</span>
             <h2>{scanned ? 'Charger Ready' : 'Scan Charger QR'}</h2>
           </div>
           <button
@@ -433,7 +432,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                 </div>
 
                 <p className="wp-qr-hint">
-                  Point your camera at the QR sticker on Station 1 (Outlet A/B) or Station 2 at Greenwood Event Center.
+                  Point your camera at the QR sticker on Wilpower Station 1 or Wilpower Station 2.
                 </p>
 
                 <div className="wp-qr-fallback-row">
@@ -476,16 +475,16 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                 </label>
 
                 <div className="wp-qr-quick-codes">
-                  <span>Quick select Greenwood Hub:</span>
+                  <span>Quick select station:</span>
                   <div>
                     <button type="button" onClick={() => setManualInput('CL-KSI-001-A')}>
-                      Station 1 · Outlet A
+                      Wilpower Station 1 · Outlet A
                     </button>
                     <button type="button" onClick={() => setManualInput('CL-KSI-001-B')}>
-                      Station 1 · Outlet B
+                      Wilpower Station 1 · Outlet B
                     </button>
                     <button type="button" onClick={() => setManualInput('CL-KSI-002-A')}>
-                      Station 2 · Outlet A
+                      Wilpower Station 2 · Outlet A
                     </button>
                   </div>
                 </div>

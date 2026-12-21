@@ -244,7 +244,7 @@ export async function initChargingLedgerStore(existingUsers: UserProfile[] = [])
           sessionId: tx.reference || tx.id,
           reference: tx.reference || tx.id,
           stationId: tx.stationName?.includes('Station 2') ? 'CL-KSI-002' : 'CL-KSI-001',
-          stationName: tx.stationName || 'Greenwood Event Center Station 1',
+          stationName: tx.stationName?.includes('Station 2') ? 'Wilpower Station 2' : 'Wilpower Station 1',
           connectorId: 1,
           connectorLabel: 'Outlet A',
           source: 'APP_WALLET',
@@ -303,7 +303,7 @@ export function recordCompletedChargingSession(params: {
     transactionId: session.transactionId,
     reference,
     stationId: session.stationId || 'CL-KSI-001',
-    stationName: session.stationName || 'Greenwood Event Center Station 1',
+    stationName: session.stationName || (session.stationId === 'CL-KSI-002' ? 'Wilpower Station 2' : 'Wilpower Station 1'),
     connectorId: session.connectorId || 1,
     connectorLabel: session.connectorLabel || (session.connectorId === 2 ? 'Outlet B' : 'Outlet A'),
     source,
@@ -357,7 +357,8 @@ function getPeriodStartMs(period: RevenuePeriod, nowMs: number): number {
 export function buildChargingRevenueDashboard(
   allUsers: UserProfile[],
   activeSessions: ActiveTelemetrySession[],
-  period: RevenuePeriod = 'all'
+  period: RevenuePeriod = 'all',
+  connectedStationIds: string[] = []
 ) {
   const nowMs = Date.now();
   const todayStartMs = getPeriodStartMs('today', nowMs);
@@ -388,7 +389,7 @@ export function buildChargingRevenueDashboard(
         sessionId: tx.reference || tx.id,
         reference: tx.reference || tx.id,
         stationId: tx.stationName?.includes('Station 2') ? 'CL-KSI-002' : 'CL-KSI-001',
-        stationName: tx.stationName || 'Greenwood Event Center Station 1',
+        stationName: tx.stationName?.includes('Station 2') ? 'Wilpower Station 2' : 'Wilpower Station 1',
         connectorId: 1,
         connectorLabel: 'Outlet A',
         source: 'APP_WALLET',
@@ -579,6 +580,104 @@ export function buildChargingRevenueDashboard(
     .filter((d) => d.chargingRevenueGhs > 0 || d.walletDepositsGhs > 0 || d.walletBalanceGhs > 0)
     .sort((a, b) => b.chargingRevenueGhs - a.chargingRevenueGhs || b.walletDepositsGhs - a.walletDepositsGhs);
 
+  // Full Money Flow & Audit Trail: tracks where EVERY cedi moved (Paystack -> Wallet -> Active Hold -> Charging Revenue / Refund)
+  let totalRefundedToWalletsGhs = 0;
+  const moneyTrail: Array<{
+    id: string;
+    timestamp: string;
+    driverName: string;
+    driverPhone: string;
+    eventType: 'DEPOSIT' | 'ESCROW_HOLD' | 'CHARGING_PAID' | 'REFUND_RETURNED';
+    direction: 'IN' | 'OUT' | 'HOLD' | 'REFUND';
+    routeLabel: string;
+    amountGhs: number;
+    reference: string;
+    detail: string;
+  }> = [];
+
+  for (const u of allUsers) {
+    const name = u.displayName || u.phoneNumber;
+    for (const tx of u.transactions || []) {
+      const amt = Number(tx.amount || 0);
+      if (tx.type === 'TOPUP') {
+        moneyTrail.push({
+          id: tx.id,
+          timestamp: tx.timestamp,
+          driverName: name,
+          driverPhone: u.phoneNumber,
+          eventType: 'DEPOSIT',
+          direction: 'IN',
+          routeLabel: 'Paystack -> Driver Wallet',
+          amountGhs: Number(amt.toFixed(2)),
+          reference: tx.reference,
+          detail: tx.description || 'Wallet deposit',
+        });
+      } else if (tx.type === 'PREAUTH_HOLD') {
+        moneyTrail.push({
+          id: tx.id,
+          timestamp: tx.timestamp,
+          driverName: name,
+          driverPhone: u.phoneNumber,
+          eventType: 'ESCROW_HOLD',
+          direction: 'HOLD',
+          routeLabel: 'Driver Wallet -> Reserved for Charge',
+          amountGhs: Number(amt.toFixed(2)),
+          reference: tx.reference,
+          detail: tx.description || 'Reserved for charging session',
+        });
+      } else if (tx.type === 'CHARGE_SETTLEMENT') {
+        moneyTrail.push({
+          id: tx.id,
+          timestamp: tx.timestamp,
+          driverName: name,
+          driverPhone: u.phoneNumber,
+          eventType: 'CHARGING_PAID',
+          direction: 'OUT',
+          routeLabel: 'Reserved Hold -> Wilpower Charging Revenue',
+          amountGhs: Number(amt.toFixed(2)),
+          reference: tx.reference,
+          detail: tx.description || 'Paid for EV charging',
+        });
+      } else if (tx.type === 'PREAUTH_RELEASE' || tx.type === 'REFUND') {
+        totalRefundedToWalletsGhs += amt;
+        moneyTrail.push({
+          id: tx.id,
+          timestamp: tx.timestamp,
+          driverName: name,
+          driverPhone: u.phoneNumber,
+          eventType: 'REFUND_RETURNED',
+          direction: 'REFUND',
+          routeLabel: 'Unused Hold -> Returned to Driver Wallet',
+          amountGhs: Number(amt.toFixed(2)),
+          reference: tx.reference,
+          detail: tx.description || 'Unused balance returned',
+        });
+      }
+    }
+  }
+
+  moneyTrail.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+  const connectedSet = new Set(connectedStationIds);
+  const activeEscrowSessions = activeSessions.map((ses) => {
+    const matchedUser = ses.driverPhone ? userNameMap.get(normalizeGhanaPhoneNumber(ses.driverPhone)) : undefined;
+    return {
+      sessionId: ses.sessionId,
+      stationId: ses.stationId,
+      stationName: ses.stationName || (ses.stationId === 'CL-KSI-002' ? 'Wilpower Station 2' : 'Wilpower Station 1'),
+      connectorId: ses.connectorId,
+      connectorLabel: ses.connectorLabel || (ses.connectorId === 2 ? 'Outlet B' : 'Outlet A'),
+      driverName: matchedUser?.displayName || ses.driverPhone || `Direct (${ses.idTag || 'RFID'})`,
+      driverPhone: ses.driverPhone || '',
+      kwhDelivered: Number((ses.kwhDelivered || 0).toFixed(3)),
+      targetKwh: ses.targetKwh,
+      accruedCost: Number((ses.accruedCost || 0).toFixed(2)),
+      preauthHoldAmount: Number((ses.preauthHoldAmount || 0).toFixed(2)),
+      elapsedSeconds: ses.elapsedSeconds || 0,
+      isMachineConnected: connectedSet.has(ses.stationId),
+    };
+  });
+
   return {
     generatedAt: new Date().toISOString(),
     period,
@@ -598,10 +697,13 @@ export function buildChargingRevenueDashboard(
       unspentCustomerBalancesGhs: Number((totalCustomerAvailableGhs + totalCustomerHeldGhs).toFixed(2)),
       customerAvailableGhs: Number(totalCustomerAvailableGhs.toFixed(2)),
       customerHeldEscrowGhs: Number(totalCustomerHeldGhs.toFixed(2)),
+      totalRefundedToWalletsGhs: Number(totalRefundedToWalletsGhs.toFixed(2)),
       liveAccruingGhs,
       liveAccruingKwh,
       activeSessionsCount: activeSessions.length,
     },
+    activeEscrowSessions,
+    moneyTrail: moneyTrail.slice(0, 150),
     byStation,
     bySource: sourceAgg,
     dailyTrend,

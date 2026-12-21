@@ -1129,7 +1129,7 @@ async function initChargingLedgerStore(existingUsers = []) {
           sessionId: tx.reference || tx.id,
           reference: tx.reference || tx.id,
           stationId: tx.stationName?.includes("Station 2") ? "CL-KSI-002" : "CL-KSI-001",
-          stationName: tx.stationName || "Greenwood Event Center Station 1",
+          stationName: tx.stationName?.includes("Station 2") ? "Wilpower Station 2" : "Wilpower Station 1",
           connectorId: 1,
           connectorLabel: "Outlet A",
           source: "APP_WALLET",
@@ -1173,7 +1173,7 @@ function recordCompletedChargingSession(params) {
     transactionId: session.transactionId,
     reference,
     stationId: session.stationId || "CL-KSI-001",
-    stationName: session.stationName || "Greenwood Event Center Station 1",
+    stationName: session.stationName || (session.stationId === "CL-KSI-002" ? "Wilpower Station 2" : "Wilpower Station 1"),
     connectorId: session.connectorId || 1,
     connectorLabel: session.connectorLabel || (session.connectorId === 2 ? "Outlet B" : "Outlet A"),
     source,
@@ -1212,7 +1212,7 @@ function getPeriodStartMs(period, nowMs) {
   }
   return 0;
 }
-function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all") {
+function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all", connectedStationIds = []) {
   const nowMs = Date.now();
   const todayStartMs = getPeriodStartMs("today", nowMs);
   const weekStartMs = getPeriodStartMs("7d", nowMs);
@@ -1237,7 +1237,7 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all")
         sessionId: tx.reference || tx.id,
         reference: tx.reference || tx.id,
         stationId: tx.stationName?.includes("Station 2") ? "CL-KSI-002" : "CL-KSI-001",
-        stationName: tx.stationName || "Greenwood Event Center Station 1",
+        stationName: tx.stationName?.includes("Station 2") ? "Wilpower Station 2" : "Wilpower Station 1",
         connectorId: 1,
         connectorLabel: "Outlet A",
         source: "APP_WALLET",
@@ -1384,6 +1384,88 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all")
     driverAgg.set(key, existing);
   }
   const byDriver = Array.from(driverAgg.values()).filter((d) => d.chargingRevenueGhs > 0 || d.walletDepositsGhs > 0 || d.walletBalanceGhs > 0).sort((a, b) => b.chargingRevenueGhs - a.chargingRevenueGhs || b.walletDepositsGhs - a.walletDepositsGhs);
+  let totalRefundedToWalletsGhs = 0;
+  const moneyTrail = [];
+  for (const u of allUsers) {
+    const name = u.displayName || u.phoneNumber;
+    for (const tx of u.transactions || []) {
+      const amt = Number(tx.amount || 0);
+      if (tx.type === "TOPUP") {
+        moneyTrail.push({
+          id: tx.id,
+          timestamp: tx.timestamp,
+          driverName: name,
+          driverPhone: u.phoneNumber,
+          eventType: "DEPOSIT",
+          direction: "IN",
+          routeLabel: "Paystack -> Driver Wallet",
+          amountGhs: Number(amt.toFixed(2)),
+          reference: tx.reference,
+          detail: tx.description || "Wallet deposit"
+        });
+      } else if (tx.type === "PREAUTH_HOLD") {
+        moneyTrail.push({
+          id: tx.id,
+          timestamp: tx.timestamp,
+          driverName: name,
+          driverPhone: u.phoneNumber,
+          eventType: "ESCROW_HOLD",
+          direction: "HOLD",
+          routeLabel: "Driver Wallet -> Reserved for Charge",
+          amountGhs: Number(amt.toFixed(2)),
+          reference: tx.reference,
+          detail: tx.description || "Reserved for charging session"
+        });
+      } else if (tx.type === "CHARGE_SETTLEMENT") {
+        moneyTrail.push({
+          id: tx.id,
+          timestamp: tx.timestamp,
+          driverName: name,
+          driverPhone: u.phoneNumber,
+          eventType: "CHARGING_PAID",
+          direction: "OUT",
+          routeLabel: "Reserved Hold -> Wilpower Charging Revenue",
+          amountGhs: Number(amt.toFixed(2)),
+          reference: tx.reference,
+          detail: tx.description || "Paid for EV charging"
+        });
+      } else if (tx.type === "PREAUTH_RELEASE" || tx.type === "REFUND") {
+        totalRefundedToWalletsGhs += amt;
+        moneyTrail.push({
+          id: tx.id,
+          timestamp: tx.timestamp,
+          driverName: name,
+          driverPhone: u.phoneNumber,
+          eventType: "REFUND_RETURNED",
+          direction: "REFUND",
+          routeLabel: "Unused Hold -> Returned to Driver Wallet",
+          amountGhs: Number(amt.toFixed(2)),
+          reference: tx.reference,
+          detail: tx.description || "Unused balance returned"
+        });
+      }
+    }
+  }
+  moneyTrail.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  const connectedSet = new Set(connectedStationIds);
+  const activeEscrowSessions = activeSessions.map((ses) => {
+    const matchedUser = ses.driverPhone ? userNameMap.get(normalizeGhanaPhoneNumber(ses.driverPhone)) : void 0;
+    return {
+      sessionId: ses.sessionId,
+      stationId: ses.stationId,
+      stationName: ses.stationName || (ses.stationId === "CL-KSI-002" ? "Wilpower Station 2" : "Wilpower Station 1"),
+      connectorId: ses.connectorId,
+      connectorLabel: ses.connectorLabel || (ses.connectorId === 2 ? "Outlet B" : "Outlet A"),
+      driverName: matchedUser?.displayName || ses.driverPhone || `Direct (${ses.idTag || "RFID"})`,
+      driverPhone: ses.driverPhone || "",
+      kwhDelivered: Number((ses.kwhDelivered || 0).toFixed(3)),
+      targetKwh: ses.targetKwh,
+      accruedCost: Number((ses.accruedCost || 0).toFixed(2)),
+      preauthHoldAmount: Number((ses.preauthHoldAmount || 0).toFixed(2)),
+      elapsedSeconds: ses.elapsedSeconds || 0,
+      isMachineConnected: connectedSet.has(ses.stationId)
+    };
+  });
   return {
     generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
     period,
@@ -1403,10 +1485,13 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all")
       unspentCustomerBalancesGhs: Number((totalCustomerAvailableGhs + totalCustomerHeldGhs).toFixed(2)),
       customerAvailableGhs: Number(totalCustomerAvailableGhs.toFixed(2)),
       customerHeldEscrowGhs: Number(totalCustomerHeldGhs.toFixed(2)),
+      totalRefundedToWalletsGhs: Number(totalRefundedToWalletsGhs.toFixed(2)),
       liveAccruingGhs,
       liveAccruingKwh,
       activeSessionsCount: activeSessions.length
     },
+    activeEscrowSessions,
+    moneyTrail: moneyTrail.slice(0, 150),
     byStation,
     bySource: sourceAgg,
     dailyTrend,
@@ -2098,7 +2183,7 @@ import crypto4 from "crypto";
 var MAXPOWER_VCP160_COMMISSIONING = {
   stationId: "CL-KSI-001",
   internalId: "st-01",
-  stationName: "Greenwood Event Center Station 1",
+  stationName: "Wilpower Station 1",
   locationAddress: "Opoku Bandoh Plaza, Asokwa Newroad, Eastern Bypass, Kumasi",
   chargeBoxId: "CL-KSI-001",
   factoryPileNumber: "19046744073709551615",
@@ -2385,9 +2470,38 @@ var Ocpp16Engine = class {
     this.sockets = /* @__PURE__ */ new Map();
     this.realHardwareMap = /* @__PURE__ */ new Map();
     this.lastTransactionByConnector = /* @__PURE__ */ new Map();
+    this.pendingRemoteStops = /* @__PURE__ */ new Map();
+    this.offlineGraceTimers = /* @__PURE__ */ new Map();
+    this.pingIntervals = /* @__PURE__ */ new Map();
     this.pendingCalls = /* @__PURE__ */ new Map();
     this.ctx = ctx;
-    this.startHeartbeatWatchdog(6e4);
+    this.startHeartbeatWatchdog(18e4);
+  }
+  queueRemoteStop(rawChargeBoxId, transactionId) {
+    const id = this.normalizeChargeBoxId(rawChargeBoxId);
+    const list = this.pendingRemoteStops.get(id) || [];
+    if (!list.some((item) => item.transactionId === transactionId)) {
+      list.push({ transactionId, queuedAt: Date.now() });
+      this.pendingRemoteStops.set(id, list);
+    }
+  }
+  hasPendingRemoteStop(rawChargeBoxId) {
+    const id = this.normalizeChargeBoxId(rawChargeBoxId);
+    return (this.pendingRemoteStops.get(id)?.length || 0) > 0;
+  }
+  flushPendingRemoteStops(chargeBoxId) {
+    const list = this.pendingRemoteStops.get(chargeBoxId);
+    if (!list || list.length === 0) return;
+    this.pendingRemoteStops.delete(chargeBoxId);
+    for (const item of list) {
+      if (Date.now() - item.queuedAt > 30 * 60 * 1e3) continue;
+      console.log(`[OCPP Queue] Charger ${chargeBoxId} reconnected! Delivering queued RemoteStopTransaction (tx=${item.transactionId}).`);
+      this.dispatchCentralSystemCommand(chargeBoxId, "RemoteStopTransaction", {
+        transactionId: item.transactionId
+      }).catch((err) => {
+        console.warn("[OCPP Queue] Queued RemoteStop failed:", err?.message || err);
+      });
+    }
   }
   getLastTransactionId(rawChargeBoxId, connectorId) {
     const id = this.normalizeChargeBoxId(rawChargeBoxId);
@@ -2447,38 +2561,30 @@ var Ocpp16Engine = class {
     }
     return out;
   }
-  startHeartbeatWatchdog(timeoutMs = 6e4) {
+  startHeartbeatWatchdog(timeoutMs = 18e4) {
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
     this.watchdogTimer = setInterval(() => {
       this.checkHeartbeatTimeout(timeoutMs);
-    }, 5e3);
+    }, 1e4);
   }
-  checkHeartbeatTimeout(timeoutMs = 6e4) {
+  checkHeartbeatTimeout(timeoutMs = 18e4) {
     for (const t of this.realHardwareMap.values()) {
       if (!t.hasRealConnection) continue;
+      const liveSock = this.sockets.get(t.chargeBoxId);
+      if (liveSock && !liveSock.socket.destroyed) {
+        const lastSockMs = new Date(liveSock.lastSeenAt || liveSock.connectedAt).getTime();
+        if (Date.now() - lastSockMs <= timeoutMs) continue;
+      }
       const last = t.lastSeenAt || t.lastHeartbeat;
       if (!last) continue;
       const elapsed = Date.now() - new Date(last).getTime();
       if (elapsed <= timeoutMs) continue;
-      console.warn(`[OCPP Watchdog] Physical charger ${t.chargeBoxId} heartbeat timed out (${Math.round(elapsed / 1e3)}s > 60s). Marking OFFLINE/Faulted.`);
+      console.warn(`[OCPP Watchdog] Charger ${t.chargeBoxId} silent for ${Math.round(elapsed / 1e3)}s (> ${Math.round(timeoutMs / 1e3)}s). Marking offline.`);
       t.hasRealConnection = false;
       const station = this.findStation(t.chargeBoxId);
-      if (station) {
+      if (station && (!liveSock || liveSock.socket.destroyed)) {
         station.isOnline = false;
-        station.connectors.forEach((cn) => {
-          cn.status = "Faulted";
-          cn.errorCode = "OtherError";
-          cn.info = "Physical charger heartbeat timeout (>60s)";
-        });
       }
-      this.ctx.pushLog(
-        t.chargeBoxId,
-        "INCOMING",
-        "StatusNotification",
-        { status: "Faulted", errorCode: "OtherError", info: "Heartbeat timeout > 60s. Physical charger disconnected." },
-        2,
-        `watchdog-${Date.now()}`
-      );
     }
   }
   normalizeChargeBoxId(rawId) {
@@ -2668,17 +2774,6 @@ var Ocpp16Engine = class {
           currentTime: nowIso,
           interval: intervalSec
         };
-        if (isRealHardware) {
-          setTimeout(() => {
-            if (this.sockets.has(chargeBoxId)) {
-              this.dispatchCentralSystemCommand(chargeBoxId, "ChangeConfiguration", {
-                key: "MeterValueSampleInterval",
-                value: "10"
-              }).catch(() => {
-              });
-            }
-          }, 1500);
-        }
         break;
       }
       case "Heartbeat": {
@@ -3342,6 +3437,23 @@ var Ocpp16Engine = class {
   registerWebSocketConnection(rawChargeBoxId, socket, remoteAddress, subprotocol) {
     const chargeBoxId = this.normalizeChargeBoxId(rawChargeBoxId);
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const existingGrace = this.offlineGraceTimers.get(chargeBoxId);
+    if (existingGrace) {
+      clearTimeout(existingGrace);
+      this.offlineGraceTimers.delete(chargeBoxId);
+    }
+    const prevPing = this.pingIntervals.get(chargeBoxId);
+    if (prevPing) {
+      clearInterval(prevPing);
+      this.pingIntervals.delete(chargeBoxId);
+    }
+    const prevSocket = this.sockets.get(chargeBoxId);
+    if (prevSocket && prevSocket.socket !== socket && !prevSocket.socket.destroyed) {
+      try {
+        prevSocket.socket.destroy();
+      } catch {
+      }
+    }
     const record = {
       chargeBoxId,
       pileNumber: rawChargeBoxId,
@@ -3353,26 +3465,71 @@ var Ocpp16Engine = class {
     };
     this.sockets.set(chargeBoxId, record);
     const telemetry = this.rh(chargeBoxId);
+    telemetry.hasRealConnection = true;
     telemetry.remoteAddress = remoteAddress;
     telemetry.subprotocol = subprotocol;
     telemetry.connectedAt = nowIso;
+    telemetry.lastSeenAt = nowIso;
     telemetry.socketCount = 1;
     const station = this.findStation(chargeBoxId);
     if (station) {
       station.isOnline = true;
       station.lastHeartbeat = nowIso;
     }
+    const pingTimer = setInterval(() => {
+      if (socket.destroyed) {
+        clearInterval(pingTimer);
+        return;
+      }
+      try {
+        sendWebSocketFrame(socket, 9, Buffer.from("wp-ping"));
+      } catch {
+      }
+    }, 2e4);
+    this.pingIntervals.set(chargeBoxId, pingTimer);
+    setTimeout(() => {
+      if (this.sockets.get(chargeBoxId)?.socket === socket && !socket.destroyed) {
+        this.flushPendingRemoteStops(chargeBoxId);
+      }
+    }, 600);
     socket.on("close", () => {
       const current = this.sockets.get(chargeBoxId);
       if (current && current.socket === socket) {
         this.sockets.delete(chargeBoxId);
-        telemetry.socketCount = 0;
-        const target = this.findStation(chargeBoxId);
-        if (target) {
-          target.isOnline = false;
+        const pt = this.pingIntervals.get(chargeBoxId);
+        if (pt) {
+          clearInterval(pt);
+          this.pingIntervals.delete(chargeBoxId);
         }
+        telemetry.socketCount = 0;
+        const graceTimer = setTimeout(() => {
+          this.offlineGraceTimers.delete(chargeBoxId);
+          const stillDisconnected = !this.sockets.has(chargeBoxId);
+          if (stillDisconnected) {
+            telemetry.hasRealConnection = false;
+            const target = this.findStation(chargeBoxId);
+            if (target) {
+              target.isOnline = false;
+            }
+          }
+        }, 15e3);
+        this.offlineGraceTimers.set(chargeBoxId, graceTimer);
       }
     });
+  }
+  touchSocketActivity(rawChargeBoxId) {
+    const chargeBoxId = this.normalizeChargeBoxId(rawChargeBoxId);
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const sock = this.sockets.get(chargeBoxId);
+    if (sock) sock.lastSeenAt = nowIso;
+    const t = this.rh(chargeBoxId);
+    t.hasRealConnection = true;
+    t.lastSeenAt = nowIso;
+    const station = this.findStation(chargeBoxId);
+    if (station) {
+      station.isOnline = true;
+      station.lastHeartbeat = nowIso;
+    }
   }
   handleRawWebSocketText(rawChargeBoxId, text, socket) {
     const chargeBoxId = this.normalizeChargeBoxId(rawChargeBoxId);
@@ -3499,10 +3656,13 @@ function attachOcpp16WebSocketServer(httpServer, engine) {
     const remoteAddress = forwardedFor || req.socket.remoteAddress || "127.0.0.1";
     engine.registerWebSocketConnection(chargeBoxId, socket, remoteAddress, selectedSubprotocol || "ocpp1.6");
     let buffer = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
+    let fragmentedChunks = [];
+    let fragmentedOpcode = 0;
     const processBuffer = () => {
       while (buffer.length >= 2) {
         const firstByte = buffer[0];
         const secondByte = buffer[1];
+        const fin = (firstByte & 128) !== 0;
         const opcode = firstByte & 15;
         const isMasked = (secondByte & 128) !== 0;
         let payloadLen = secondByte & 127;
@@ -3529,15 +3689,33 @@ function attachOcpp16WebSocketServer(httpServer, engine) {
             payload[i] ^= maskKey[i % 4];
           }
         }
+        engine.touchSocketActivity(chargeBoxId);
         if (opcode === 8) {
           sendWebSocketFrame(socket, 8, Buffer.alloc(0));
           socket.end();
           return;
         } else if (opcode === 9) {
           sendWebSocketFrame(socket, 10, payload);
-        } else if (opcode === 1) {
-          const text = payload.toString("utf8");
-          engine.handleRawWebSocketText(chargeBoxId, text, socket);
+        } else if (opcode === 10) {
+        } else if (opcode === 1 || opcode === 2) {
+          if (fin) {
+            if (opcode === 1) {
+              engine.handleRawWebSocketText(chargeBoxId, payload.toString("utf8"), socket);
+            }
+          } else {
+            fragmentedOpcode = opcode;
+            fragmentedChunks = [payload];
+          }
+        } else if (opcode === 0 && fragmentedChunks.length > 0) {
+          fragmentedChunks.push(payload);
+          if (fin) {
+            const full = Buffer.concat(fragmentedChunks);
+            fragmentedChunks = [];
+            if (fragmentedOpcode === 1) {
+              engine.handleRawWebSocketText(chargeBoxId, full.toString("utf8"), socket);
+            }
+            fragmentedOpcode = 0;
+          }
         }
       }
     };
@@ -3657,7 +3835,7 @@ var STATIONS = [
     stationId: "CL-KSI-001",
     chargeBoxId: "CL-KSI-001",
     pileNumber: "19046744073709551615",
-    name: "Greenwood Event Center Station 1",
+    name: "Wilpower Station 1",
     imageUrl: "/stations/station-a.jpg?v=3",
     operator: "ChargeLink GH",
     address: "Opoku Bandoh Plaza, Asokwa Newroad, Eastern Bypass, Kumasi",
@@ -3717,7 +3895,7 @@ var STATIONS = [
     stationId: "CL-KSI-002",
     chargeBoxId: "CL-KSI-002",
     pileNumber: "CL-KSI-002",
-    name: "Greenwood Event Center Station 2",
+    name: "Wilpower Station 2",
     imageUrl: "/stations/station2-40kw.jpg?v=3",
     operator: "ChargeLink GH",
     address: "Opoku Bandoh Plaza, Asokwa Newroad, Eastern Bypass, Kumasi",
@@ -3937,15 +4115,20 @@ function checkAndTriggerTargetAutoStop(session) {
   if (!hitKwhTarget && !hitCostTarget && !hitHoldCeiling) return;
   session.autoStopTriggered = true;
   const hasRealSocket = ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === session.stationId);
+  const txId = session.transactionId || ocpp16Engine.getLastTransactionId(session.stationId, session.connectorId) || 1;
   if (hasRealSocket) {
-    const txId = session.transactionId || ocpp16Engine.getLastTransactionId(session.stationId, session.connectorId) || 1;
     console.log(
       `[OCPP Auto-Stop] Target reached on ${session.stationId} Outlet ${session.connectorId} (${session.kwhDelivered} kWh / GH\u20B5 ${session.accruedCost}). Sending RemoteStopTransaction (tx=${txId}).`
     );
     ocpp16Engine.dispatchCentralSystemCommand(session.stationId, "RemoteStopTransaction", {
       transactionId: txId
+    }).then((cmd) => {
+      if (!cmd.deliveredViaWebSocket) {
+        ocpp16Engine.queueRemoteStop(session.stationId, txId);
+      }
     }).catch((err) => {
       console.warn("[OCPP Auto-Stop] RemoteStopTransaction dispatch warning:", err?.message || err);
+      ocpp16Engine.queueRemoteStop(session.stationId, txId);
     });
     const sessionIdSnap = session.sessionId;
     setTimeout(() => {
@@ -3954,6 +4137,9 @@ function checkAndTriggerTargetAutoStop(session) {
         finalizeAndSettleSession(stillOpen, "Remote");
       }
     }, 8e3);
+  } else if (session.isRealHardware) {
+    ocpp16Engine.queueRemoteStop(session.stationId, txId);
+    finalizeAndSettleSession(session, "Remote");
   } else {
     finalizeAndSettleSession(session, "Remote");
   }
@@ -4349,12 +4535,54 @@ app.get("/api/admin/overview", requireAdmin, (req, res) => {
 app.get("/api/admin/revenue", requireAdmin, (req, res) => {
   const rawPeriod = String(req.query.period || "all").toLowerCase();
   const period = rawPeriod === "today" || rawPeriod === "7d" || rawPeriod === "30d" ? rawPeriod : "all";
+  const connectedIds = ocpp16Engine.getConnectedChargePoints().map((cp) => cp.chargeBoxId);
   const payload = buildChargingRevenueDashboard(
     getAllUsers(),
     Array.from(ACTIVE_SESSIONS.values()),
-    period
+    period,
+    connectedIds
   );
   res.json(payload);
+});
+app.post("/api/admin/sessions/force-stop", requireAdmin, async (req, res) => {
+  const sessionId = typeof req.body?.sessionId === "string" ? req.body.sessionId.trim() : "";
+  const stationId = typeof req.body?.stationId === "string" ? req.body.stationId.trim() : "";
+  const connectorId = req.body?.connectorId !== void 0 ? Number(req.body.connectorId) : void 0;
+  const target = findActiveSession({
+    sessionId: sessionId || void 0,
+    stationId: stationId || void 0,
+    connectorId
+  });
+  if (!target) {
+    res.status(404).json({ error: "Active session not found." });
+    return;
+  }
+  const txId = target.transactionId || ocpp16Engine.getLastTransactionId(target.stationId, target.connectorId) || 1;
+  const hasRealSocket = ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === target.stationId);
+  let deliveredViaWebSocket = false;
+  if (hasRealSocket) {
+    try {
+      const cmd = await ocpp16Engine.dispatchCentralSystemCommand(
+        target.stationId,
+        "RemoteStopTransaction",
+        { transactionId: txId }
+      );
+      deliveredViaWebSocket = cmd.deliveredViaWebSocket;
+    } catch {
+    }
+  }
+  if (!deliveredViaWebSocket) {
+    ocpp16Engine.queueRemoteStop(target.stationId, txId);
+  }
+  const settled = finalizeAndSettleSession(target, "Remote");
+  res.json({
+    success: true,
+    deliveredViaWebSocket,
+    queuedForReconnect: !deliveredViaWebSocket,
+    actualCost: settled.actualCost,
+    refundedAmount: settled.refundedAmount,
+    message: deliveredViaWebSocket ? `Stopped ${target.stationName} (${target.connectorLabel}). Charged GH\u20B5 ${settled.actualCost.toFixed(2)}, returned GH\u20B5 ${settled.refundedAmount.toFixed(2)}.` : `Session settled (GH\u20B5 ${settled.actualCost.toFixed(2)} charged, GH\u20B5 ${settled.refundedAmount.toFixed(2)} returned). Stop command queued for charger reconnect.`
+  });
 });
 app.get("/api/admin/stations", requireAdmin, (_req, res) => {
   res.json(STATIONS);
@@ -4611,13 +4839,27 @@ app.get("/api/stations", (req, res) => {
     });
     results.sort((a, b) => (a.distanceKm || 0) - (b.distanceKm || 0));
   }
-  const normalizeStationAvailability = (st) => st.isOnline ? st : {
-    ...st,
-    connectors: st.connectors.map((c) => ({
-      ...c,
-      status: "Unavailable",
-      currentPowerKw: 0
-    }))
+  const normalizeStationAvailability = (st) => {
+    const hasActiveOnStation = Array.from(ACTIVE_SESSIONS.values()).some(
+      (ses) => ses.stationId === st.stationId
+    );
+    if (st.isOnline || hasActiveOnStation) {
+      return {
+        ...st,
+        connectors: st.connectors.map((c) => {
+          const ses = ACTIVE_SESSIONS.get(sessionMapKey(st.stationId, c.connectorId));
+          return ses ? { ...c, status: "Charging" } : c;
+        })
+      };
+    }
+    return {
+      ...st,
+      connectors: st.connectors.map((c) => ({
+        ...c,
+        status: "Unavailable",
+        currentPowerKw: 0
+      }))
+    };
   };
   res.json(results.map(normalizeStationAvailability));
 });
@@ -5294,8 +5536,8 @@ app.post(["/api/ocpp/remote-stop", "/api/charge/stop"], async (req, res) => {
       if (targetStation) {
         const hasSocket = ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === targetStation.stationId);
         let deliveredViaWebSocket2 = false;
+        const txId = ocpp16Engine.getLastTransactionId(targetStation.stationId, reqConnectorId) || 1;
         if (hasSocket) {
-          const txId = ocpp16Engine.getLastTransactionId(targetStation.stationId, reqConnectorId) || 1;
           try {
             const cmd = await ocpp16Engine.dispatchCentralSystemCommand(
               targetStation.stationId,
@@ -5306,6 +5548,9 @@ app.post(["/api/ocpp/remote-stop", "/api/charge/stop"], async (req, res) => {
           } catch {
           }
         }
+        if (!deliveredViaWebSocket2) {
+          ocpp16Engine.queueRemoteStop(targetStation.stationId, txId);
+        }
         const conn = targetStation.connectors.find((c) => c.connectorId === reqConnectorId);
         if (conn) {
           conn.status = "Available";
@@ -5314,7 +5559,8 @@ app.post(["/api/ocpp/remote-stop", "/api/charge/stop"], async (req, res) => {
         res.json({
           success: true,
           deliveredViaWebSocket: deliveredViaWebSocket2,
-          message: "Stop command sent to the charger.",
+          queuedForReconnect: !deliveredViaWebSocket2,
+          message: deliveredViaWebSocket2 ? "Stop command sent to the charger." : "Stop command queued. The charger will stop immediately on reconnect.",
           wallet: getUserWallet(reqPhone)
         });
         return;
@@ -5328,18 +5574,21 @@ app.post(["/api/ocpp/remote-stop", "/api/charge/stop"], async (req, res) => {
   const hasRealSocket = Boolean(
     station && ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === station.stationId)
   );
+  const stopTxId = activeMatch.transactionId || (station ? ocpp16Engine.getLastTransactionId(station.stationId, activeMatch.connectorId) : void 0) || 1;
   if (hasRealSocket && station) {
-    const txId = activeMatch.transactionId || ocpp16Engine.getLastTransactionId(station.stationId, activeMatch.connectorId) || 1;
     try {
       const cmd = await ocpp16Engine.dispatchCentralSystemCommand(
         station.stationId,
         "RemoteStopTransaction",
-        { transactionId: txId }
+        { transactionId: stopTxId }
       );
       deliveredViaWebSocket = cmd.deliveredViaWebSocket;
     } catch (err) {
       console.warn("[OCPP RemoteStop] WebSocket dispatch warning:", err?.message || err);
     }
+  }
+  if (!deliveredViaWebSocket && station && activeMatch.isRealHardware) {
+    ocpp16Engine.queueRemoteStop(station.stationId, stopTxId);
   }
   const settled = finalizeAndSettleSession(activeMatch, stopReason);
   const driverPhone = reqPhone || settled.session.driverPhone || "";

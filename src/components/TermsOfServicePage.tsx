@@ -12,7 +12,7 @@ export const TermsOfServicePage: React.FC = () => {
   useEffect(() => {
     const launchScreen = document.getElementById('pwa-launch-screen');
     if (launchScreen) launchScreen.remove();
-    document.title = 'Terms of Service — Wilpower EV Charging';
+    document.title = 'Terms of Service - Wilpower EV Charging';
   }, []);
 
   return (

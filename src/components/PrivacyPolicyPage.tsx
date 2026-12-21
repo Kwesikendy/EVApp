@@ -12,7 +12,7 @@ export const PrivacyPolicyPage: React.FC = () => {
   useEffect(() => {
     const launchScreen = document.getElementById('pwa-launch-screen');
     if (launchScreen) launchScreen.remove();
-    document.title = 'Privacy Policy — Wilpower EV Charging';
+    document.title = 'Privacy Policy - Wilpower EV Charging';
   }, []);
 
   return (

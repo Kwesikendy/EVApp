@@ -147,7 +147,7 @@ export const ChargeSetupModal: React.FC<ChargeSetupModalProps> = ({
 
         {isValidRange && !hasEnough && (
           <p className="wp-charge-inline-warn">
-            Balance is GH₵ {walletBalance.toFixed(2)} — need GH₵ {shortfall.toFixed(2)} more.
+            Balance is GH₵ {walletBalance.toFixed(2)}. Need GH₵ {shortfall.toFixed(2)} more.
           </p>
         )}
 

@@ -207,7 +207,7 @@ const defaultStation: Station = {
   id: 'st-01',
   stationId: 'CL-KSI-001',
   pileNumber: '19046744073709551615',
-  name: 'Greenwood Event Center Station 1',
+  name: 'Wilpower Station 1',
   imageUrl: '/stations/station-a.jpg?v=3',
   operator: 'Wilpower Charge Network',
   address: 'Opoku Bandoh Plaza, Asokwa Newroad, Eastern Bypass, Kumasi',
@@ -1308,7 +1308,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
           </div>
           <div className="wp-auth-aside-foot">
             <span className="wp-status-dot" />
-            <span>Kumasi · Greenwood Event Center Hub</span>
+            <span>Kumasi · Wilpower Charging Hub</span>
           </div>
         </aside>
 
@@ -1531,8 +1531,8 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
         <div className="wp-sidebar-bottom">
           <div className="wp-side-message">
-            <span className="wp-kicker">GREENWOOD HUB</span>
-            <p>Fast EV charging now open at Greenwood Event Center, Kumasi.</p>
+            <span className="wp-kicker">WILPOWER KUMASI</span>
+            <p>Fast EV charging at Opoku Bandoh Plaza, Kumasi.</p>
           </div>
 
           <div className="wp-user-card">
@@ -1571,12 +1571,11 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
           <div className="wp-topbar-actions">
             <div className="wp-location">
-              <span className="wp-topbar-pulse" />
               <MapPin size={13} />
-              <span>Kumasi · Greenwood Event Center</span>
+              <span>Kumasi · Wilpower Hub</span>
             </div>
             <div className="wp-status-badge">
-              {backendOnline ? 'GREENWOOD ONLINE' : 'OFFLINE'}
+              {backendOnline ? 'ONLINE' : 'OFFLINE'}
             </div>
             <div className="wp-theme-control">
               <button
@@ -1655,9 +1654,8 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
             <section className="wp-page">
               <div className="wp-page-header">
                 <div>
-                  <span className="wp-kicker">WILPOWER DRIVER</span>
                   <h1>Good day, {(driver.displayName || 'Driver').split(' ')[0]}.</h1>
-                  <p>Locate a charger, top up your Ghana Cedi wallet, and monitor your EV charging session.</p>
+                  <p>Find a charger, top up your wallet, and monitor your EV charging session.</p>
                 </div>
                 <div className="wp-page-header-side">
                   <button type="button" className="wp-outline-button" onClick={() => setTopupOpen(true)}>
@@ -1671,12 +1669,12 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 <div className="wp-hero-copy">
                   <div className="wp-hero-signal">
                     <span className="wp-status-dot" />
-                    <span>{(selectedStation?.name || 'Greenwood Event Center').toUpperCase()}</span>
+                    <span>{(selectedStation?.name || 'Wilpower Station 1').toUpperCase()}</span>
                     <span>{selectedStation?.isOnline ? 'ONLINE' : 'OFFLINE'}</span>
                   </div>
                   <h2>Fast EV charging, built for Ghana.</h2>
                   <p>
-                    {selectedStation?.address || 'Greenwood Event Center, Kumasi'}. Charge easily on Outlet A or Outlet B at {formatGhs(5.0)}/kWh.
+                    {selectedStation?.address || 'Kumasi, Ghana'}. Charge easily on Outlet A or Outlet B at {formatGhs(5.0)}/kWh.
                   </p>
                   <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                     <button
@@ -1717,36 +1715,35 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 <div className="wp-hero-image">
                   <div className="wp-hero-image-grid" />
                   <img src={HERO_PHOTO} alt="Wilpower charging hub" />
-                  <b>GREENWOOD HUB</b>
-                  <span>WILPOWER · KUMASI</span>
+                  <b>WILPOWER HUB</b>
+                  <span>KUMASI</span>
                 </div>
               </div>
 
               <div className="wp-home-intro">
-                <h2>Essential Actions</h2>
-                <span>Three clear steps for every charging stop</span>
+                <h2>Quick Actions</h2>
               </div>
 
               <div className="wp-essential-grid">
                 <button type="button" className="wp-essential-card" onClick={() => setView('discover')}>
                   <span>
-                    <span>01 · Locate</span>
+                    <span>Locate</span>
                     <Compass size={18} />
                   </span>
-                  <strong>{selectedStation?.name || 'Greenwood Station'}</strong>
+                  <strong>{selectedStation?.name || 'Wilpower Station 1'}</strong>
                   <small>Outlet A ({selectedStation?.connectors?.[0]?.status || 'Available'}) · Outlet B ({selectedStation?.connectors?.[1]?.status || 'Available'})</small>
                 </button>
 
                 <button type="button" className="wp-essential-card" onClick={() => setTopupOpen(true)}>
                   <span>
-                    <span>02 · Fund Wallet</span>
+                    <span>Wallet</span>
                     <Wallet size={18} />
                   </span>
                   <strong><em>{formatGhs(wallet?.availableBalance ?? 0)}</em></strong>
                   <small>
                     {(wallet?.heldBalance ?? 0) > 0
-                      ? `${formatGhs(wallet.heldBalance)} held in active session escrow`
-                      : 'MTN MoMo, Telecel Cash, and Mastercard ready'}
+                      ? `${formatGhs(wallet.heldBalance)} reserved for active charge`
+                      : 'MTN MoMo, Telecel Cash, and Card'}
                   </small>
                 </button>
 
@@ -1756,7 +1753,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   onClick={() => setView('charging')}
                 >
                   <span>
-                    <span>03 · Session</span>
+                    <span>Session</span>
                     <BatteryCharging size={18} />
                   </span>
                   <strong>
@@ -1808,7 +1805,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   </div>
                   <div className="wp-vehicle-line">
                     <span className="wp-status-dot wp-status-dot-green" />
-                    <span>Live charger network active at Greenwood Event Center, Kumasi</span>
+                    <span>Wilpower Station 1 &amp; 2 live in Kumasi</span>
                   </div>
                 </div>
               </div>
@@ -1846,12 +1843,11 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
             <section className="wp-page">
               <div className="wp-page-header">
                 <div>
-                  <span className="wp-kicker">CHARGING</span>
                   <h1>{activeSession ? 'Charging in progress.' : 'Charging stations.'}</h1>
                   <p>
                     {activeSession
-                      ? `Active session on ${activeStationObj?.name || 'Greenwood Event Center'} (${activeSession.connectorLabel || `Outlet ${activeSession.connectorId}`}).`
-                      : 'View both Greenwood Event Center stations, live availability, or scan a charger QR sticker.'}
+                      ? `Active session on ${activeStationObj?.name || 'Wilpower Station 1'} (${activeSession.connectorLabel || `Outlet ${activeSession.connectorId}`}).`
+                      : 'Choose Wilpower Station 1 or Wilpower Station 2, or scan a charger QR code.'}
                   </p>
                 </div>
                 {!activeSession && (
@@ -1884,7 +1880,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                           className={`wp-charge-station-pill ${isInUse ? 'is-using' : ''}`}
                         >
                           <div className="wp-charge-station-pill-top">
-                            <strong>Station {idx + 1}</strong>
+                            <strong>Wilpower Station {idx + 1}</strong>
                             {isInUse ? (
                               <span className="wp-live-badge">
                                 <span className="wp-status-dot" />
@@ -1978,7 +1974,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                       {activeSession.currentPowerKw <= 0 && (
                         <div className="wp-handshake-pill">
                           <span className="wp-status-dot" />
-                          <span>Connected to charger — waiting for your car to begin drawing power...</span>
+                          <span>Connected to charger. Waiting for your car to begin drawing power...</span>
                         </div>
                       )}
 
@@ -2068,7 +2064,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                         <ShieldCheck size={17} />
                         <span>
                           Charging stops automatically when your target is reached. You can also tap{' '}
-                          <strong>Stop Charging</strong> anytime — you only pay for energy delivered, and unused money returns immediately.
+                          <strong>Stop Charging</strong> anytime. You only pay for energy delivered, and unused funds return immediately.
                         </span>
                       </div>
                     </div>
@@ -2084,15 +2080,13 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                           (c) => c.status === 'Available' || c.status === 'Preparing' || c.status === 'Reserved'
                         ).length
                       : 0;
-                    const busyCount = st.isOnline
-                      ? st.connectors.filter(
-                          (c) =>
-                            c.status === 'Charging' ||
-                            c.status === 'SuspendedEV' ||
-                            c.status === 'SuspendedEVSE' ||
-                            c.status === 'Finishing'
-                        ).length
-                      : 0;
+                    const busyCount = st.connectors.filter(
+                      (c) =>
+                        c.status === 'Charging' ||
+                        c.status === 'SuspendedEV' ||
+                        c.status === 'SuspendedEVSE' ||
+                        c.status === 'Finishing'
+                    ).length;
                     const allInUse = st.isOnline && availCount === 0 && busyCount > 0;
                     const img =
                       st.stationId === 'CL-KSI-002'
@@ -2102,16 +2096,15 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                       <div key={st.id} className="wp-charge-station-card">
                         <div className="wp-charge-station-head">
                           <div>
-                            <span className="wp-kicker">STATION {idx + 1}</span>
-                            <h2>{st.name}</h2>
+                            <h2>{st.name || `Wilpower Station ${idx + 1}`}</h2>
                           </div>
                           <span
                             className={`wp-maphome-status ${
-                              !st.isOnline ? 'is-offline' : allInUse ? 'is-in-use' : 'is-online'
+                              busyCount > 0 ? 'is-in-use' : !st.isOnline ? 'is-offline' : 'is-online'
                             }`}
                           >
                             <i />
-                            {!st.isOnline ? 'Offline' : allInUse ? 'In Use' : busyCount > 0 ? `${busyCount} In Use` : 'Online'}
+                            {busyCount > 0 ? (allInUse ? 'In Use' : `${busyCount} In Use`) : !st.isOnline ? 'Offline' : 'Online'}
                           </span>
                         </div>
 
@@ -2123,17 +2116,19 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                           <span><strong>{st.connectors.length > 1 ? `${st.connectors.length} Outlets` : '1 Outlet'}</strong></span>
                           <span><strong>GH₵ {rate.toFixed(2)}</strong> / kWh</span>
                           <span>
-                            {!st.isOnline
-                              ? 'Unavailable'
-                              : allInUse
-                                ? 'Currently In Use'
-                                : busyCount > 0
+                            {busyCount > 0
+                              ? st.isOnline
+                                ? availCount > 0
                                   ? `${availCount} Ready · ${busyCount} In Use`
-                                  : `${availCount} Ready`}
+                                  : 'Currently In Use'
+                                : 'Charging (Reconnecting)'
+                              : !st.isOnline
+                                ? 'Unavailable'
+                                : `${availCount} Ready`}
                           </span>
                         </div>
 
-                        {st.isOnline ? (
+                        {st.isOnline || busyCount > 0 ? (
                           <div className="wp-charge-station-actions">
                             {st.connectors.map((c) => {
                               const isPreparing = c.status === 'Preparing';
@@ -2142,7 +2137,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                                 c.status === 'SuspendedEV' ||
                                 c.status === 'SuspendedEVSE' ||
                                 c.status === 'Finishing';
-                              const canStart = c.status === 'Available' || isPreparing || c.status === 'Reserved';
+                              const canStart = st.isOnline && (c.status === 'Available' || isPreparing || c.status === 'Reserved');
                               const gunLabel = c.label || `Outlet ${c.connectorId}`;
 
                               if (isCharging) {
@@ -2151,19 +2146,24 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                                     <div className="wp-charge-inuse-badge">
                                       <span className="wp-inuse-dot" />
                                       <strong>{gunLabel} · In Use</strong>
-                                      <span>Currently charging</span>
+                                      <span>{st.isOnline ? 'Currently charging' : 'Reconnecting · Tap Stop to end'}</span>
                                     </div>
                                     <button
                                       type="button"
                                       className="wp-danger-button wp-charge-stop-mini"
+                                      disabled={stopBusy}
                                       onClick={() => stopCharging(st.stationId, c.connectorId)}
                                       title="Stop session on this outlet"
                                     >
                                       <Square size={13} />
-                                      <span>Stop</span>
+                                      <span>{stopBusy ? 'Stopping...' : 'Stop'}</span>
                                     </button>
                                   </div>
                                 );
+                              }
+
+                              if (!st.isOnline) {
+                                return null;
                               }
 
                               return (
@@ -2195,7 +2195,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                             <BatteryCharging size={18} />
                             <div>
                               <strong>Currently Offline</strong>
-                              <span>This charger is not connected to the Wilpower network and cannot start a session right now.</span>
+                              <span>This charger is not connected right now.</span>
                             </div>
                           </div>
                         )}
@@ -2251,7 +2251,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                                 <Plug size={15} />
                               </div>
                               <div className="wp-history-info">
-                                <strong>{tx.stationName || 'Greenwood Event Center'}</strong>
+                                <strong>{tx.stationName || 'Wilpower Station 1'}</strong>
                                 <span>
                                   {new Date(tx.timestamp).toLocaleString(undefined, {
                                     month: 'short',

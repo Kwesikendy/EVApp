@@ -8,11 +8,13 @@ import {
   Plug,
   RefreshCw,
   Search,
+  Square,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
 
 type RevenuePeriod = 'today' | '7d' | '30d' | 'all';
+type TrailFilter = 'ALL' | 'DEPOSIT' | 'CHARGING_PAID' | 'ESCROW_HOLD' | 'REFUND_RETURNED';
 
 interface WindowSummary {
   revenueGhs: number;
@@ -45,6 +47,35 @@ interface ChargingRevenueRecord {
   endedAt: string;
 }
 
+interface ActiveEscrowSession {
+  sessionId: string;
+  stationId: string;
+  stationName: string;
+  connectorId: number;
+  connectorLabel: string;
+  driverName: string;
+  driverPhone: string;
+  kwhDelivered: number;
+  targetKwh?: number;
+  accruedCost: number;
+  preauthHoldAmount: number;
+  elapsedSeconds: number;
+  isMachineConnected: boolean;
+}
+
+interface MoneyTrailEvent {
+  id: string;
+  timestamp: string;
+  driverName: string;
+  driverPhone: string;
+  eventType: 'DEPOSIT' | 'ESCROW_HOLD' | 'CHARGING_PAID' | 'REFUND_RETURNED';
+  direction: 'IN' | 'OUT' | 'HOLD' | 'REFUND';
+  routeLabel: string;
+  amountGhs: number;
+  reference: string;
+  detail: string;
+}
+
 interface RevenuePayload {
   generatedAt: string;
   period: RevenuePeriod;
@@ -64,10 +95,13 @@ interface RevenuePayload {
     unspentCustomerBalancesGhs: number;
     customerAvailableGhs: number;
     customerHeldEscrowGhs: number;
+    totalRefundedToWalletsGhs?: number;
     liveAccruingGhs: number;
     liveAccruingKwh: number;
     activeSessionsCount: number;
   };
+  activeEscrowSessions?: ActiveEscrowSession[];
+  moneyTrail?: MoneyTrailEvent[];
   byStation: Array<{
     stationId: string;
     stationName: string;
@@ -117,6 +151,9 @@ export const AdminRevenueView: React.FC = () => {
   const [data, setData] = useState<RevenuePayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [trailFilter, setTrailFilter] = useState<TrailFilter>('ALL');
+  const [stoppingId, setStoppingId] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
 
   const fetchRevenue = useCallback(async (targetPeriod: RevenuePeriod) => {
     setLoading(true);
@@ -137,9 +174,33 @@ export const AdminRevenueView: React.FC = () => {
 
   useEffect(() => {
     void fetchRevenue(period);
-    const id = window.setInterval(() => void fetchRevenue(period), 15_000);
+    const id = window.setInterval(() => void fetchRevenue(period), 10_000);
     return () => window.clearInterval(id);
   }, [period, fetchRevenue]);
+
+  const handleForceStop = async (ses: ActiveEscrowSession) => {
+    setStoppingId(ses.sessionId);
+    setStatusNote(null);
+    try {
+      const res = await fetch('/api/admin/sessions/force-stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          sessionId: ses.sessionId,
+          stationId: ses.stationId,
+          connectorId: ses.connectorId,
+        }),
+      });
+      const out = await res.json();
+      setStatusNote(out?.message || out?.error || 'Session updated.');
+      await fetchRevenue(period);
+    } catch {
+      setStatusNote('Could not reach server to stop session.');
+    } finally {
+      setStoppingId(null);
+    }
+  };
 
   const filteredRecords = useMemo(() => {
     const list = data?.records || [];
@@ -150,10 +211,14 @@ export const AdminRevenueView: React.FC = () => {
         r.driverName.toLowerCase().includes(q) ||
         r.driverPhone.toLowerCase().includes(q) ||
         r.stationName.toLowerCase().includes(q) ||
-        r.reference.toLowerCase().includes(q) ||
-        r.source.toLowerCase().includes(q)
+        r.reference.toLowerCase().includes(q)
     );
   }, [data?.records, search]);
+
+  const filteredTrail = useMemo(() => {
+    const list = data?.moneyTrail || [];
+    return trailFilter === 'ALL' ? list : list.filter((e) => e.eventType === trailFilter);
+  }, [data?.moneyTrail, trailFilter]);
 
   const exportCsv = () => {
     if (!filteredRecords.length) return;
@@ -170,7 +235,6 @@ export const AdminRevenueView: React.FC = () => {
       'Paid for Charging (GHS)',
       'Reserved (GHS)',
       'Refunded (GHS)',
-      'Stop Reason',
     ];
     const rows = filteredRecords.map((r) => [
       new Date(r.endedAt).toISOString(),
@@ -185,7 +249,6 @@ export const AdminRevenueView: React.FC = () => {
       r.amountGhs.toFixed(2),
       r.heldAmountGhs.toFixed(2),
       r.refundedAmountGhs.toFixed(2),
-      r.stopReason,
     ]);
     const csv = [headers.join(','), ...rows.map((row) => row.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -199,10 +262,7 @@ export const AdminRevenueView: React.FC = () => {
 
   const recon = data?.reconciliation;
   const summary = data?.summary;
-  const maxDailyRev = Math.max(
-    1,
-    ...(data?.dailyTrend || []).map((d) => d.revenueGhs)
-  );
+  const maxDailyRev = Math.max(1, ...(data?.dailyTrend || []).map((d) => d.revenueGhs));
   const totalStationRev = Math.max(
     0.01,
     (data?.byStation || []).reduce((s, st) => s + st.revenueGhs, 0)
@@ -216,10 +276,9 @@ export const AdminRevenueView: React.FC = () => {
     <section className="wa-section">
       <div className="wa-page-heading">
         <div>
-          <span className="wa-eyebrow">CHARGING REVENUE &amp; FINANCIAL RECONCILIATION</span>
-          <h1>Charging Sales Dashboard.</h1>
+          <h1>Charging Revenue &amp; Money Flow</h1>
           <p>
-            Track actual Ghana Cedi earned from EV charging sessions separately from Paystack wallet deposits and unspent customer balances.
+            See how much drivers paid for charging, how much sits in wallets, and where every Ghana Cedi went.
           </p>
         </div>
 
@@ -242,7 +301,7 @@ export const AdminRevenueView: React.FC = () => {
             type="button"
             className="wa-btn-secondary wa-btn-sm"
             onClick={() => void fetchRevenue(period)}
-            title="Refresh revenue figures"
+            title="Refresh"
           >
             <RefreshCw size={14} className={loading ? 'is-spinning' : ''} />
           </button>
@@ -258,25 +317,28 @@ export const AdminRevenueView: React.FC = () => {
         </div>
       </div>
 
-      {/* 4 Primary Financial KPI Cards */}
+      {statusNote && (
+        <div className="wa-notice" style={{ marginBottom: 14 }}>
+          <span>{statusNote}</span>
+        </div>
+      )}
+
+      {/* 4 Core Financial Metrics */}
       <div className="wa-metric-grid">
         <article className="wa-metric">
           <div>
-            <span>PAID FOR CHARGING ({PERIOD_OPTIONS.find((p) => p.id === period)?.label.toUpperCase()})</span>
+            <span>PAID FOR CHARGING</span>
             <TrendingUp size={17} />
           </div>
           <strong className="wa-accent-text">{formatGhs(summary?.revenueGhs ?? 0)}</strong>
           <small>
-            Today: {formatGhs(data?.windows.today.revenueGhs ?? 0)}
-            {(recon?.liveAccruingGhs ?? 0) > 0
-              ? ` · +${formatGhs(recon!.liveAccruingGhs)} charging live`
-              : ` · ${summary?.sessions ?? 0} completed sessions`}
+            Today: {formatGhs(data?.windows.today.revenueGhs ?? 0)} ({summary?.sessions ?? 0} sessions)
           </small>
         </article>
 
         <article className="wa-metric wa-metric-blue">
           <div>
-            <span>PAYSTACK / WALLET DEPOSITS</span>
+            <span>WALLET DEPOSITS</span>
             <Coins size={17} />
           </div>
           <strong>
@@ -286,76 +348,127 @@ export const AdminRevenueView: React.FC = () => {
                 : recon?.periodWalletDepositsGhs ?? 0
             )}
           </strong>
-          <small>
-            All-time loaded: {formatGhs(recon?.totalWalletDepositsGhs ?? 0)} ({recon?.totalDepositsCount ?? 0} top-ups)
-          </small>
+          <small>All-time loaded: {formatGhs(recon?.totalWalletDepositsGhs ?? 0)}</small>
         </article>
 
         <article className="wa-metric wa-metric-amber">
           <div>
-            <span>UNSPENT CUSTOMER WALLETS</span>
+            <span>UNSPENT IN WALLETS</span>
             <Wallet size={17} />
           </div>
           <strong>{formatGhs(recon?.unspentCustomerBalancesGhs ?? 0)}</strong>
           <small>
-            Available: {formatGhs(recon?.customerAvailableGhs ?? 0)} · Held escrow: {formatGhs(recon?.customerHeldEscrowGhs ?? 0)}
+            Available: {formatGhs(recon?.customerAvailableGhs ?? 0)} | Held now: {formatGhs(recon?.customerHeldEscrowGhs ?? 0)}
           </small>
         </article>
 
         <article className="wa-metric wa-metric-purple">
           <div>
-            <span>ENERGY SOLD &amp; AVG CHARGE</span>
+            <span>ENERGY SOLD</span>
             <BatteryCharging size={17} />
           </div>
           <strong>{(summary?.kwhDelivered ?? 0).toFixed(2)} kWh</strong>
-          <small>
-            Avg {formatGhs(summary?.avgRevenueGhs ?? 0)} / session · {(summary?.avgKwh ?? 0).toFixed(2)} kWh avg
-          </small>
+          <small>Avg {formatGhs(summary?.avgRevenueGhs ?? 0)} per session</small>
         </article>
       </div>
 
-      {/* Wallet Deposits vs Realized Charging Revenue Reconciliation Bar */}
+      {/* Active Charging Holds (shows live money held right now + emergency Stop & Settle) */}
+      {data?.activeEscrowSessions && data.activeEscrowSessions.length > 0 && (
+        <div className="wa-panel" style={{ marginTop: 18, borderColor: 'rgba(189, 242, 46, 0.35)' }}>
+          <div className="wa-panel-heading">
+            <div>
+              <h3>Money Held in Active Charging ({data.activeEscrowSessions.length})</h3>
+            </div>
+            <strong className="wa-accent-text">{formatGhs(recon?.customerHeldEscrowGhs ?? 0)} held</strong>
+          </div>
+
+          <div className="wa-history-table">
+            <div className="wa-history-row wa-history-head">
+              <span>Driver &amp; Station</span>
+              <span>Connection</span>
+              <span>Energy &amp; Cost</span>
+              <span>Reserved Hold</span>
+              <span>Action</span>
+            </div>
+            {data.activeEscrowSessions.map((ses) => (
+              <div key={ses.sessionId} className="wa-history-row">
+                <span>
+                  <strong>{ses.driverName}</strong>
+                  <small>
+                    {ses.stationName} ({ses.connectorLabel})
+                  </small>
+                </span>
+                <span>
+                  <strong style={{ color: ses.isMachineConnected ? '#bdf22e' : '#fbbf24' }}>
+                    {ses.isMachineConnected ? 'Connected' : 'Reconnecting'}
+                  </strong>
+                  <small>{Math.floor(ses.elapsedSeconds / 60)}m elapsed</small>
+                </span>
+                <span>
+                  <strong>
+                    {ses.kwhDelivered.toFixed(2)}
+                    {ses.targetKwh ? ` / ${ses.targetKwh.toFixed(1)}` : ''} kWh
+                  </strong>
+                  <small>{formatGhs(ses.accruedCost)} accrued</small>
+                </span>
+                <span>
+                  <strong>{formatGhs(ses.preauthHoldAmount)}</strong>
+                  <small>Max cap</small>
+                </span>
+                <span>
+                  <button
+                    type="button"
+                    className="wa-btn-secondary wa-btn-sm"
+                    disabled={stoppingId === ses.sessionId}
+                    onClick={() => void handleForceStop(ses)}
+                    style={{ borderColor: 'rgba(248, 113, 113, 0.45)', color: '#fca5a5' }}
+                  >
+                    <Square size={12} />
+                    <span>{stoppingId === ses.sessionId ? 'Stopping...' : 'Stop & Settle'}</span>
+                  </button>
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Where All the Money Goes (Reconciliation Summary) */}
       <div className="wa-panel wa-recon-panel" style={{ marginTop: 18 }}>
         <div className="wa-panel-heading">
-          <div>
-            <span className="wa-eyebrow">PAYSTACK VS. REALIZED CHARGING EARNINGS</span>
-            <h3>Wallet-to-Charging Reconciliation</h3>
-          </div>
-          <span className="wa-recon-pct">{utilizationPct}% of wallet deposits spent on charging</span>
+          <h3>Where Every Ghana Cedi Went</h3>
+          <span className="wa-recon-pct">{utilizationPct}% of deposits spent on charging</span>
         </div>
 
         <div className="wa-recon-formula">
           <div className="wa-recon-box">
-            <small>Total Loaded via Paystack</small>
+            <small>Total Loaded</small>
             <strong>{formatGhs(recon?.totalWalletDepositsGhs ?? 0)}</strong>
-            <span>Customer prepaid deposits</span>
+            <span>Customer deposits</span>
           </div>
           <span className="wa-recon-op">=</span>
           <div className="wa-recon-box is-earned">
-            <small>Earned from Charging</small>
+            <small>Paid for Charging</small>
             <strong>{formatGhs(recon?.totalChargingRevenueGhs ?? 0)}</strong>
-            <span>Actual electricity revenue</span>
+            <span>Earned charging revenue</span>
           </div>
           <span className="wa-recon-op">+</span>
           <div className="wa-recon-box">
             <small>Still in Driver Wallets</small>
             <strong>{formatGhs(recon?.unspentCustomerBalancesGhs ?? 0)}</strong>
-            <span>Prepaid balance not yet charged</span>
+            <span>Available + active holds</span>
           </div>
         </div>
 
         <div className="wa-recon-sources">
           <span>
-            <Plug size={13} /> App Wallet Charging: <strong>{formatGhs(data?.bySource.APP_WALLET.revenueGhs ?? 0)}</strong> (
-            {(data?.bySource.APP_WALLET.kwhDelivered ?? 0).toFixed(2)} kWh)
+            <Plug size={13} /> App Charging: <strong>{formatGhs(data?.bySource.APP_WALLET.revenueGhs ?? 0)}</strong>
           </span>
           <span>
-            <Activity size={13} /> Direct Charger / RFID: <strong>{formatGhs(data?.bySource.HARDWARE_LOCAL.revenueGhs ?? 0)}</strong> (
-            {(data?.bySource.HARDWARE_LOCAL.kwhDelivered ?? 0).toFixed(2)} kWh)
+            <Activity size={13} /> Direct Charger / Card: <strong>{formatGhs(data?.bySource.HARDWARE_LOCAL.revenueGhs ?? 0)}</strong>
           </span>
           <span>
-            <Building2 size={13} /> Fleet Accounts: <strong>{formatGhs(data?.bySource.FLEET.revenueGhs ?? 0)}</strong> (
-            {(data?.bySource.FLEET.kwhDelivered ?? 0).toFixed(2)} kWh)
+            <Wallet size={13} /> Unused Holds Returned: <strong>{formatGhs(recon?.totalRefundedToWalletsGhs ?? 0)}</strong>
           </span>
         </div>
       </div>
@@ -364,12 +477,9 @@ export const AdminRevenueView: React.FC = () => {
       <div className="wa-rev-charts-grid" style={{ marginTop: 18 }}>
         <div className="wa-panel">
           <div className="wa-panel-heading">
-            <div>
-              <span className="wa-eyebrow">14-DAY EARNINGS TREND</span>
-              <h3>Daily Charging Revenue (GH₵)</h3>
-            </div>
+            <h3>Daily Charging Revenue (14 Days)</h3>
             <small style={{ color: '#93a796' }}>
-              7d: {formatGhs(data?.windows.last7Days.revenueGhs ?? 0)} · 30d: {formatGhs(data?.windows.last30Days.revenueGhs ?? 0)}
+              7d: {formatGhs(data?.windows.last7Days.revenueGhs ?? 0)} | 30d: {formatGhs(data?.windows.last30Days.revenueGhs ?? 0)}
             </small>
           </div>
 
@@ -380,7 +490,7 @@ export const AdminRevenueView: React.FC = () => {
                 <div
                   key={day.date}
                   className="wa-rev-bar-col"
-                  title={`${day.label}: ${formatGhs(day.revenueGhs)} (${day.kwhDelivered.toFixed(2)} kWh · ${day.sessions} sessions)`}
+                  title={`${day.label}: ${formatGhs(day.revenueGhs)} (${day.kwhDelivered.toFixed(2)} kWh)`}
                 >
                   <span className="wa-rev-bar-val">
                     {day.revenueGhs > 0 ? day.revenueGhs.toFixed(0) : ''}
@@ -400,10 +510,7 @@ export const AdminRevenueView: React.FC = () => {
 
         <div className="wa-panel">
           <div className="wa-panel-heading">
-            <div>
-              <span className="wa-eyebrow">STATION PERFORMANCE</span>
-              <h3>Charging Revenue by Station</h3>
-            </div>
+            <h3>Revenue by Station</h3>
             <Building2 size={17} />
           </div>
 
@@ -422,7 +529,7 @@ export const AdminRevenueView: React.FC = () => {
                       <div>
                         <strong>{st.stationName}</strong>
                         <small>
-                          {st.stationId} · {st.sessions} {st.sessions === 1 ? 'session' : 'sessions'} · {st.kwhDelivered.toFixed(2)} kWh
+                          {st.sessions} {st.sessions === 1 ? 'session' : 'sessions'} | {st.kwhDelivered.toFixed(2)} kWh
                         </small>
                       </div>
                       <strong className="wa-accent-text">{formatGhs(st.revenueGhs)}</strong>
@@ -438,20 +545,85 @@ export const AdminRevenueView: React.FC = () => {
         </div>
       </div>
 
+      {/* Complete Money Flow Audit Trail */}
+      <div className="wa-panel" style={{ marginTop: 18 }}>
+        <div className="wa-panel-heading">
+          <h3>Money Movement Trail</h3>
+          <div className="wa-history-tabs" style={{ marginBottom: 0 }}>
+            {(
+              [
+                { id: 'ALL', label: 'All' },
+                { id: 'DEPOSIT', label: 'Deposits' },
+                { id: 'CHARGING_PAID', label: 'Paid for Charging' },
+                { id: 'ESCROW_HOLD', label: 'Holds' },
+                { id: 'REFUND_RETURNED', label: 'Refunds' },
+              ] as Array<{ id: TrailFilter; label: string }>
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                className={trailFilter === tab.id ? 'is-active' : ''}
+                onClick={() => setTrailFilter(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {filteredTrail.length === 0 ? (
+          <div className="wa-empty">
+            <Coins size={20} />
+            <span>No money movements match this filter yet.</span>
+          </div>
+        ) : (
+          <div className="wa-history-table">
+            <div className="wa-history-row wa-history-head">
+              <span>Driver</span>
+              <span>Where It Passed</span>
+              <span>Details</span>
+              <span>Amount</span>
+              <span>Date</span>
+            </div>
+            {filteredTrail.slice(0, 60).map((ev) => (
+              <div key={ev.id} className="wa-history-row">
+                <span>
+                  <strong>{ev.driverName}</strong>
+                  <small>{ev.driverPhone}</small>
+                </span>
+                <span>
+                  <strong>{ev.routeLabel}</strong>
+                  <small>{ev.reference}</small>
+                </span>
+                <span>
+                  <small>{ev.detail}</small>
+                </span>
+                <span className={ev.eventType === 'CHARGING_PAID' || ev.eventType === 'DEPOSIT' ? 'is-lime' : ''}>
+                  <strong>
+                    {ev.eventType === 'DEPOSIT' || ev.eventType === 'REFUND_RETURNED' ? '+' : ''}
+                    {formatGhs(ev.amountGhs)}
+                  </strong>
+                </span>
+                <span>
+                  <small>{new Date(ev.timestamp).toLocaleString()}</small>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Per-Driver Charging Spend vs Wallet Deposits */}
       <div className="wa-panel" style={{ marginTop: 18 }}>
         <div className="wa-panel-heading">
-          <div>
-            <span className="wa-eyebrow">DRIVER BILLING BREAKDOWN</span>
-            <h3>How Much Each Driver Spent on Charging</h3>
-          </div>
-          <small style={{ color: '#93a796' }}>{data?.byDriver?.length || 0} active accounts</small>
+          <h3>Driver Spending Summary</h3>
+          <small style={{ color: '#93a796' }}>{data?.byDriver?.length || 0} accounts</small>
         </div>
 
         {!data?.byDriver?.length ? (
           <div className="wa-empty">
             <Coins size={20} />
-            <span>No driver wallet or charging activity recorded yet.</span>
+            <span>No driver wallet or charging activity yet.</span>
           </div>
         ) : (
           <div className="wa-history-table">
@@ -459,14 +631,14 @@ export const AdminRevenueView: React.FC = () => {
               <span>Driver</span>
               <span>Paid for Charging</span>
               <span>Energy Charged</span>
-              <span>Loaded via Paystack</span>
-              <span>Wallet Remaining</span>
+              <span>Wallet Deposits</span>
+              <span>Wallet Balance</span>
             </div>
             {data.byDriver.map((d) => (
               <div key={d.driverKey} className="wa-history-row">
                 <span>
                   <strong>{d.driverName}</strong>
-                  <small>{d.driverPhone} · {d.sessions} {d.sessions === 1 ? 'charge' : 'charges'}</small>
+                  <small>{d.driverPhone} | {d.sessions} {d.sessions === 1 ? 'charge' : 'charges'}</small>
                 </span>
                 <span className="is-lime">
                   <strong>{formatGhs(d.chargingRevenueGhs)}</strong>
@@ -486,19 +658,16 @@ export const AdminRevenueView: React.FC = () => {
         )}
       </div>
 
-      {/* Full Searchable Charging Sales Ledger */}
+      {/* Searchable Completed Charging Sales */}
       <div className="wa-panel" style={{ marginTop: 18 }}>
         <div className="wa-panel-heading">
-          <div>
-            <span className="wa-eyebrow">VERIFIED CHARGING RECEIPTS</span>
-            <h3>Completed Charging Sales Ledger ({filteredRecords.length})</h3>
-          </div>
-          <div className="wa-search-box" style={{ minWidth: 240, maxWidth: 320 }}>
+          <h3>Completed Charging Sales ({filteredRecords.length})</h3>
+          <div className="wa-search-box" style={{ minWidth: 220, maxWidth: 300 }}>
             <Search size={14} />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter by driver, station, ref..."
+              placeholder="Search driver, station, ref..."
             />
           </div>
         </div>
@@ -506,23 +675,23 @@ export const AdminRevenueView: React.FC = () => {
         {filteredRecords.length === 0 ? (
           <div className="wa-empty">
             <BatteryCharging size={20} />
-            <span>No completed charging sessions match this filter yet.</span>
+            <span>No completed charging sessions yet.</span>
           </div>
         ) : (
           <div className="wa-history-table">
             <div className="wa-history-row wa-history-head">
-              <span>Driver / Source</span>
+              <span>Driver</span>
               <span>Station &amp; Outlet</span>
               <span>Energy &amp; Rate</span>
               <span>Paid for Charging</span>
-              <span>Completed At</span>
+              <span>Completed</span>
             </div>
             {filteredRecords.map((r) => (
               <div key={r.id} className="wa-history-row">
                 <span>
                   <strong>{r.driverName}</strong>
                   <small>
-                    {r.driverPhone || r.idTag || 'Direct'} ·{' '}
+                    {r.driverPhone || r.idTag || 'Direct'} |{' '}
                     {r.source === 'APP_WALLET'
                       ? 'App Wallet'
                       : r.source === 'HARDWARE_LOCAL'
@@ -532,7 +701,7 @@ export const AdminRevenueView: React.FC = () => {
                 </span>
                 <span>
                   <strong>{r.stationName}</strong>
-                  <small>{r.connectorLabel} · {r.reference}</small>
+                  <small>{r.connectorLabel} | {r.reference}</small>
                 </span>
                 <span>
                   <strong>{r.kwhDelivered.toFixed(2)} kWh</strong>
@@ -541,7 +710,7 @@ export const AdminRevenueView: React.FC = () => {
                 <span className="is-lime">
                   <strong>{formatGhs(r.amountGhs)}</strong>
                   {r.refundedAmountGhs > 0 && (
-                    <small style={{ color: '#9bb09e' }}>Refunded {formatGhs(r.refundedAmountGhs)}</small>
+                    <small style={{ color: '#9bb09e' }}>Returned {formatGhs(r.refundedAmountGhs)}</small>
                   )}
                 </span>
                 <span>

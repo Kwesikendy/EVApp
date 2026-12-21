@@ -12,7 +12,7 @@ export function DeleteAccountPage() {
   useEffect(() => {
     const launchScreen = document.getElementById('pwa-launch-screen');
     if (launchScreen) launchScreen.remove();
-    document.title = 'Delete Account — Wilpower EV Charging';
+    document.title = 'Delete Account - Wilpower EV Charging';
   }, []);
 
   async function handleSubmit(e: React.FormEvent) {

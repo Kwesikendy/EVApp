@@ -555,9 +555,9 @@ export function WilpowerAdmin() {
           </div>
 
           <span className="wa-eyebrow">ISOLATED ADMIN PORTAL</span>
-          <h1>Network Command Access.</h1>
+          <h1>Operator Sign In</h1>
           <p>
-            Authenticate with your operator credentials to inspect station availability, OCPP 1.6 Edition 2 packets, and Ghana Cedi session reconciliation.
+            Sign in to monitor Wilpower Station 1 and Wilpower Station 2, active charging sessions, and Ghana Cedi revenue.
           </p>
 
           <form onSubmit={handleLogin} className="wa-auth-form">
@@ -630,7 +630,7 @@ export function WilpowerAdmin() {
             <img src="/willpower/WillPower_App_Icon_V3.png" alt="Wilpower" className="wa-brand-mark" style={{ objectFit: 'cover' }} />
             <div>
               <strong>Wilpower Ops</strong>
-              <span>CSMS Control</span>
+              <span>Operations</span>
             </div>
           </div>
           <button type="button" className="wa-close-button" onClick={() => setMobileMenuOpen(false)}>
@@ -666,8 +666,8 @@ export function WilpowerAdmin() {
           <div className="wa-sidebar-note">
             <Radio size={15} />
             <div>
-              <strong>CitrineOS Bridge</strong>
-              <span>{overview?.network.ocppVersion || 'OCPP 1.6J Edition 2'}</span>
+              <strong>Charger Network</strong>
+              <span>{overview?.network.connectedSockets ?? 0} live</span>
             </div>
           </div>
 
@@ -698,7 +698,7 @@ export function WilpowerAdmin() {
           <div className="wa-top-actions">
             <div className="wa-secure-chip">
               <span />
-              HttpOnly Session Active
+              Signed In
             </div>
             <button type="button" className="wa-refresh-button" onClick={refreshOperations} title="Refresh telemetry">
               <RefreshCw size={15} className={refreshing ? 'is-spinning' : ''} />
@@ -723,7 +723,7 @@ export function WilpowerAdmin() {
                 <div>
                   <span className="wa-eyebrow">LIVE NETWORK HEALTH</span>
                   <h1>Ghana Charging Control Plane.</h1>
-                  <p>Greenwood Event Center (CL-KSI-001) MaxPower VCP160 160 kW DC Fast Charger commissioned on OCPP 1.6 Edition 2.</p>
+                  <p>Live station status, active charging sessions, and Ghana Cedi revenue across Wilpower Station 1 and Wilpower Station 2.</p>
                 </div>
                 <div className="wa-page-status">
                   <span className="wa-live-dot" />
@@ -774,7 +774,7 @@ export function WilpowerAdmin() {
                   <div className="wa-panel-heading">
                     <div>
                       <span className="wa-eyebrow">GEOSPATIAL TELEMETRY</span>
-                      <h3>Kumasi Greenwood Corridor</h3>
+                      <h3>Kumasi Charging Hub</h3>
                     </div>
                     <button type="button" className="wa-inline-button" onClick={() => setView('stations')}>
                       <span>Manage stations</span>
@@ -794,7 +794,7 @@ export function WilpowerAdmin() {
                     {stations.map((station) => (
                       <div key={station.id} className={`wa-network-pin ${station.isOnline ? 'is-online' : 'is-offline'}`} style={{ top: '48%', left: '53%' }}>
                         <span />
-                        <strong>{station.stationId} · ONLINE</strong>
+                        <strong>{station.name || station.stationId} · {station.isOnline ? 'ONLINE' : 'OFFLINE'}</strong>
                       </div>
                     ))}
                   </div>
@@ -823,7 +823,7 @@ export function WilpowerAdmin() {
                     <div className="wa-empty-state">
                       <CheckCircle2 size={24} />
                       <strong>Zero active hardware faults</strong>
-                      <span>Outlet A (GB/T) and Outlet B (GB/T) report NoError on OCPP 1.6J.</span>
+                      <span>All outlets are operating normally with no active faults.</span>
                     </div>
                   )}
                 </div>
@@ -1373,7 +1373,7 @@ export function WilpowerAdmin() {
                                         <div className="wa-customer-meta">
                                           <strong>
                                             {tx.type === 'CHARGE_SETTLEMENT'
-                                              ? `${tx.stationName || 'Greenwood Event Center'}${kwhVal > 0 ? ` · ${kwhVal.toFixed(2)} kWh` : ''}`
+                                              ? `${tx.stationName || 'Wilpower Station 1'}${kwhVal > 0 ? ` · ${kwhVal.toFixed(2)} kWh` : ''}`
                                               : tx.description || tx.type}
                                           </strong>
                                           <span>
@@ -1457,7 +1457,7 @@ export function WilpowerAdmin() {
                   </div>
                   <div className="wa-detail-line">
                     <span>Primary Node</span>
-                    <strong>CL-KSI-001 · Greenwood Event Center</strong>
+                    <strong>CL-KSI-001 · Wilpower Station 1</strong>
                   </div>
                   <div className="wa-detail-line">
                     <span>Factory Stake Alias</span>
@@ -1553,7 +1553,7 @@ export function WilpowerAdmin() {
                   </div>
                   <div className="wa-detail-line">
                     <span>Session Cookie</span>
-                    <strong>HttpOnly · SameSite=Strict · 8h TTL</strong>
+                    <strong>Encrypted cookie · 8h expiry</strong>
                   </div>
                 </div>
 
@@ -1772,7 +1772,7 @@ export function WilpowerAdmin() {
                           rows={3}
                           value={adminReplyText}
                           onChange={(e) => setAdminReplyText(e.target.value)}
-                          placeholder="Write your response — the driver will see it immediately in their Help & Support tab."
+                          placeholder="Write your response. The driver will see it immediately in Help & Support."
                         />
                         <div className="wa-reply-buttons">
                           <button
