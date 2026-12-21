@@ -1,5 +1,5 @@
-// Wilpower cache v17 — Driver kWh/price charge selector, live OCPP 1.6J target auto-stop & floating Stop bar.
-const CACHE_NAME = 'wilpower-pwa-v17';
+// Wilpower cache v18 — Minimalist single-screen Start Charging kWh & live price modal.
+const CACHE_NAME = 'wilpower-pwa-v18';
 
 const STATIC_ASSETS = [
   '/',

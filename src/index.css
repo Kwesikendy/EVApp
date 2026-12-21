@@ -5546,12 +5546,99 @@ html[data-wp-theme='light'] .wp-charge-inuse-badge {
   font-size: 22px !important;
   font-weight: 800 !important;
   letter-spacing: -0.5px;
+  border: 0 !important;
+  outline: 0 !important;
+  box-shadow: none !important;
+}
+.wp-charge-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 11px;
+  font-weight: 800;
+  color: #d6e8d7;
+}
+html[data-wp-theme='mint'] .wp-charge-field-head,
+html[data-wp-theme='light'] .wp-charge-field-head {
+  color: #1f3b28;
+}
+.wp-charge-wallet-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #bdf22e;
+}
+html[data-wp-theme='mint'] .wp-charge-wallet-inline,
+html[data-wp-theme='light'] .wp-charge-wallet-inline {
+  color: #2d5107;
 }
 .wp-charge-presets {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(74px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 7px;
   margin-bottom: 14px;
+}
+.wp-charge-price-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 15px;
+  border-radius: 14px;
+  border: 1px solid rgba(189, 242, 46, 0.3);
+  background: rgba(189, 242, 46, 0.08);
+  margin-bottom: 12px;
+}
+.wp-charge-price-bar > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.wp-charge-price-bar span {
+  font-size: 13px;
+  font-weight: 700;
+  color: #d6e8d7;
+}
+.wp-charge-price-bar small {
+  font-size: 11px;
+  color: #9bb49e;
+}
+.wp-charge-price-bar strong {
+  font-size: 22px;
+  font-weight: 900;
+  color: #bdf22e !important;
+  letter-spacing: -0.5px;
+}
+html[data-wp-theme='mint'] .wp-charge-price-bar,
+html[data-wp-theme='light'] .wp-charge-price-bar {
+  background: #edf6ea !important;
+  border-color: rgba(63, 107, 12, 0.35) !important;
+}
+html[data-wp-theme='mint'] .wp-charge-price-bar span,
+html[data-wp-theme='light'] .wp-charge-price-bar span {
+  color: #0e2115 !important;
+}
+html[data-wp-theme='mint'] .wp-charge-price-bar small,
+html[data-wp-theme='light'] .wp-charge-price-bar small {
+  color: #46604d !important;
+}
+html[data-wp-theme='mint'] .wp-charge-price-bar strong,
+html[data-wp-theme='light'] .wp-charge-price-bar strong {
+  color: #2d5107 !important;
+}
+.wp-charge-inline-warn {
+  margin: 0 0 12px !important;
+  font-size: 12px !important;
+  font-weight: 700;
+  color: #fca5a5 !important;
+}
+html[data-wp-theme='mint'] .wp-charge-inline-warn,
+html[data-wp-theme='light'] .wp-charge-inline-warn {
+  color: #b91c1c !important;
 }
 .wp-charge-presets button {
   padding: 9px 6px;
