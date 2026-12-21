@@ -1910,6 +1910,16 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                           (c) => c.status === 'Available' || c.status === 'Preparing' || c.status === 'Reserved'
                         ).length
                       : 0;
+                    const busyCount = st.isOnline
+                      ? st.connectors.filter(
+                          (c) =>
+                            c.status === 'Charging' ||
+                            c.status === 'SuspendedEV' ||
+                            c.status === 'SuspendedEVSE' ||
+                            c.status === 'Finishing'
+                        ).length
+                      : 0;
+                    const allInUse = st.isOnline && availCount === 0 && busyCount > 0;
                     const img =
                       st.stationId === 'CL-KSI-002'
                         ? '/stations/station2-40kw.jpg?v=3'
@@ -1921,9 +1931,13 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                             <span className="wp-kicker">STATION {idx + 1} · {st.stationId}</span>
                             <h2>{st.name}</h2>
                           </div>
-                          <span className={`wp-maphome-status ${st.isOnline ? 'is-online' : 'is-offline'}`}>
+                          <span
+                            className={`wp-maphome-status ${
+                              !st.isOnline ? 'is-offline' : allInUse ? 'is-in-use' : 'is-online'
+                            }`}
+                          >
                             <i />
-                            {st.isOnline ? 'Online' : 'Offline'}
+                            {!st.isOnline ? 'Offline' : allInUse ? 'In Use' : busyCount > 0 ? `${busyCount} In Use` : 'Online'}
                           </span>
                         </div>
 
@@ -1935,11 +1949,13 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                           <span><strong>{maxKw} kW</strong> {st.connectors.length > 1 ? 'Dual GB/T' : 'Single GB/T'}</span>
                           <span><strong>GH₵ {rate.toFixed(2)}</strong> / kWh</span>
                           <span>
-                            {st.isOnline
-                              ? availCount > 0
-                                ? `${availCount} Ready`
-                                : 'In Use'
-                              : 'Unavailable'}
+                            {!st.isOnline
+                              ? 'Unavailable'
+                              : allInUse
+                                ? 'Currently In Use'
+                                : busyCount > 0
+                                  ? `${availCount} Ready · ${busyCount} In Use`
+                                  : `${availCount} Ready`}
                           </span>
                         </div>
 
@@ -1947,21 +1963,32 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                           <div className="wp-charge-station-actions">
                             {st.connectors.map((c) => {
                               const isPreparing = c.status === 'Preparing';
-                              const isCharging = c.status === 'Charging' || c.status === 'SuspendedEV' || c.status === 'SuspendedEVSE';
+                              const isCharging =
+                                c.status === 'Charging' ||
+                                c.status === 'SuspendedEV' ||
+                                c.status === 'SuspendedEVSE' ||
+                                c.status === 'Finishing';
                               const canStart = c.status === 'Available' || isPreparing || c.status === 'Reserved';
                               const gunLabel = c.label || `Outlet ${c.connectorId}`;
 
                               if (isCharging) {
                                 return (
-                                  <button
-                                    key={c.connectorId}
-                                    type="button"
-                                    className="wp-danger-button wp-charge-outlet-btn"
-                                    onClick={() => stopCharging(st.stationId, c.connectorId)}
-                                  >
-                                    <Square size={15} />
-                                    <span>Stop Charging · {gunLabel}</span>
-                                  </button>
+                                  <div key={c.connectorId} className="wp-charge-inuse-row">
+                                    <div className="wp-charge-inuse-badge">
+                                      <span className="wp-inuse-dot" />
+                                      <strong>{gunLabel} · In Use</strong>
+                                      <span>Currently charging</span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      className="wp-danger-button wp-charge-stop-mini"
+                                      onClick={() => stopCharging(st.stationId, c.connectorId)}
+                                      title="Stop session on this outlet"
+                                    >
+                                      <Square size={13} />
+                                      <span>Stop</span>
+                                    </button>
+                                  </div>
                                 );
                               }
 

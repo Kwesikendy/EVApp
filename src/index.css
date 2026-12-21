@@ -4808,3 +4808,218 @@ html[data-wp-theme='mint'] .wp-legal-footer-info a,
 html[data-wp-theme='light'] .wp-legal-footer-info a {
   color: #3f6b0c;
 }
+
+/* ==========================================================================
+   High-Contrast Modal Theme Fix (Night Drive, Mint Daylight, Paper Light)
+   ========================================================================== */
+.wp-modal {
+  background: #0d1d13 !important;
+  color: #f4f8f2 !important;
+  border: 1px solid rgba(189, 242, 46, 0.22) !important;
+}
+.wp-modal h2,
+.wp-modal h3,
+.wp-modal strong,
+.wp-profile-avatar-row strong,
+.wp-profile-avatar-preview span {
+  color: #f4f8f2 !important;
+}
+.wp-modal p,
+.wp-profile-avatar-row p {
+  color: #b7cbb9 !important;
+}
+.wp-modal .wp-field > span:first-child {
+  color: #d6e8d7 !important;
+}
+.wp-modal .wp-field em {
+  color: #9bb49e !important;
+}
+.wp-modal .wp-field > input,
+.wp-modal .wp-input-wrap {
+  background: rgba(255, 255, 255, 0.08) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  color: #f4f8f2 !important;
+}
+.wp-modal .wp-field > input::placeholder,
+.wp-modal .wp-input-wrap input::placeholder {
+  color: #8ca590 !important;
+}
+.wp-modal .wp-field > input:disabled {
+  background: rgba(255, 255, 255, 0.05) !important;
+  color: #a9bfac !important;
+}
+.wp-modal .wp-outline-button,
+.wp-modal .wp-icon-button {
+  color: #f4f8f2 !important;
+  border-color: rgba(255, 255, 255, 0.2) !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+}
+.wp-modal .wp-profile-support-card {
+  background: rgba(189, 242, 46, 0.12) !important;
+  border-color: rgba(189, 242, 46, 0.38) !important;
+  color: #f4f8f2 !important;
+}
+.wp-modal .wp-profile-support-copy strong {
+  color: #f4f8f2 !important;
+}
+.wp-modal .wp-profile-support-copy span {
+  color: #c9ddc9 !important;
+}
+.wp-modal .wp-profile-support-icon {
+  background: rgba(189, 242, 46, 0.2) !important;
+  color: #bdf22e !important;
+}
+
+/* Mint Daylight & Paper Light: Bright crisp white modal surface with high-contrast ink */
+html[data-wp-theme='mint'] .wp-modal,
+html[data-wp-theme='light'] .wp-modal {
+  background: #ffffff !important;
+  color: #0e2115 !important;
+  border: 1px solid rgba(14, 33, 21, 0.14) !important;
+  box-shadow: 0 24px 64px rgba(14, 33, 21, 0.22) !important;
+}
+html[data-wp-theme='mint'] .wp-modal h2,
+html[data-wp-theme='light'] .wp-modal h2,
+html[data-wp-theme='mint'] .wp-modal h3,
+html[data-wp-theme='light'] .wp-modal h3,
+html[data-wp-theme='mint'] .wp-modal strong,
+html[data-wp-theme='light'] .wp-modal strong,
+html[data-wp-theme='mint'] .wp-profile-avatar-row strong,
+html[data-wp-theme='light'] .wp-profile-avatar-row strong,
+html[data-wp-theme='mint'] .wp-profile-avatar-preview span,
+html[data-wp-theme='light'] .wp-profile-avatar-preview span {
+  color: #0e2115 !important;
+}
+html[data-wp-theme='mint'] .wp-modal p,
+html[data-wp-theme='light'] .wp-modal p,
+html[data-wp-theme='mint'] .wp-profile-avatar-row p,
+html[data-wp-theme='light'] .wp-profile-avatar-row p {
+  color: #46604d !important;
+}
+html[data-wp-theme='mint'] .wp-modal .wp-field > span:first-child,
+html[data-wp-theme='light'] .wp-modal .wp-field > span:first-child {
+  color: #1f3b28 !important;
+}
+html[data-wp-theme='mint'] .wp-modal .wp-field em,
+html[data-wp-theme='light'] .wp-modal .wp-field em {
+  color: #5b7462 !important;
+}
+html[data-wp-theme='mint'] .wp-modal .wp-field > input,
+html[data-wp-theme='light'] .wp-modal .wp-field > input,
+html[data-wp-theme='mint'] .wp-modal .wp-input-wrap,
+html[data-wp-theme='light'] .wp-modal .wp-input-wrap {
+  background: #f2f7f3 !important;
+  border: 1px solid rgba(14, 33, 21, 0.18) !important;
+  color: #0e2115 !important;
+}
+html[data-wp-theme='mint'] .wp-modal .wp-field > input:disabled,
+html[data-wp-theme='light'] .wp-modal .wp-field > input:disabled {
+  background: #e7efe9 !important;
+  color: #2f4b38 !important;
+}
+html[data-wp-theme='mint'] .wp-modal .wp-outline-button,
+html[data-wp-theme='light'] .wp-modal .wp-outline-button,
+html[data-wp-theme='mint'] .wp-modal .wp-icon-button,
+html[data-wp-theme='light'] .wp-modal .wp-icon-button {
+  color: #0e2115 !important;
+  border-color: rgba(14, 33, 21, 0.2) !important;
+  background: #f2f7f3 !important;
+}
+html[data-wp-theme='mint'] .wp-modal .wp-profile-support-card,
+html[data-wp-theme='light'] .wp-modal .wp-profile-support-card {
+  background: #edf6ea !important;
+  border-color: rgba(63, 107, 12, 0.35) !important;
+  color: #0e2115 !important;
+}
+html[data-wp-theme='mint'] .wp-modal .wp-profile-support-copy strong,
+html[data-wp-theme='light'] .wp-modal .wp-profile-support-copy strong {
+  color: #0e2115 !important;
+}
+html[data-wp-theme='mint'] .wp-modal .wp-profile-support-copy span,
+html[data-wp-theme='light'] .wp-modal .wp-profile-support-copy span {
+  color: #3d5844 !important;
+}
+html[data-wp-theme='mint'] .wp-modal .wp-profile-support-icon,
+html[data-wp-theme='light'] .wp-modal .wp-profile-support-icon {
+  background: rgba(139, 189, 36, 0.22) !important;
+  color: #3f6b0c !important;
+}
+html[data-wp-theme='mint'] .wp-modal .wp-profile-avatar-preview,
+html[data-wp-theme='light'] .wp-modal .wp-profile-avatar-preview {
+  background: #e4efe6 !important;
+  border-color: rgba(14, 33, 21, 0.16) !important;
+}
+
+/* ==========================================================================
+   Charger "In Use" Status Badges & Busy Outlet Indicators
+   ========================================================================== */
+.wp-maphome-status.is-in-use {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+}
+.wp-maphome-status.is-in-use i {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25);
+}
+html[data-wp-theme='mint'] .wp-maphome-status.is-in-use,
+html[data-wp-theme='light'] .wp-maphome-status.is-in-use {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+.wp-maphome-outlet.is-busy {
+  border-color: rgba(245, 158, 11, 0.4) !important;
+  background: rgba(245, 158, 11, 0.08) !important;
+  opacity: 0.9 !important;
+}
+.wp-maphome-outlet.is-busy span {
+  color: #fbbf24 !important;
+  font-weight: 700;
+}
+html[data-wp-theme='mint'] .wp-maphome-outlet.is-busy span,
+html[data-wp-theme='light'] .wp-maphome-outlet.is-busy span {
+  color: #b45309 !important;
+}
+.wp-charge-inuse-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.1);
+}
+.wp-charge-inuse-badge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: #fbbf24;
+}
+.wp-charge-inuse-badge strong {
+  font-weight: 800;
+}
+.wp-charge-inuse-badge span:last-child {
+  font-size: 11.5px;
+  color: var(--wp-muted);
+}
+.wp-inuse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25);
+  flex: 0 0 auto;
+}
+.wp-charge-stop-mini {
+  min-height: 34px !important;
+  padding: 0 12px !important;
+  font-size: 12px !important;
+  flex: 0 0 auto;
+}
+html[data-wp-theme='mint'] .wp-charge-inuse-badge,
+html[data-wp-theme='light'] .wp-charge-inuse-badge {
+  color: #b45309;
+}

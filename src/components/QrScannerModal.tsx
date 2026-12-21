@@ -291,6 +291,14 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
       ? '/stations/station2-40kw.jpg?v=3'
       : '/stations/station-a.jpg?v=3';
 
+  const connectorInUse = Boolean(
+    matchedStation?.isOnline &&
+      matchedConnector &&
+      (matchedConnector.status === 'Charging' ||
+        matchedConnector.status === 'SuspendedEV' ||
+        matchedConnector.status === 'SuspendedEVSE' ||
+        matchedConnector.status === 'Finishing')
+  );
   const connectorAvailable = Boolean(
     matchedStation?.isOnline &&
       matchedConnector &&
@@ -494,9 +502,13 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
             <div className="wp-qr-result-badge">
               <CheckCircle2 size={15} />
               <span>Verified Sticker · {buildChargerShortCode(matchedStation.stationId, matchedConnector.connectorId)}</span>
-              <span className={`wp-maphome-status ${matchedStation.isOnline ? 'is-online' : 'is-offline'}`}>
+              <span
+                className={`wp-maphome-status ${
+                  !matchedStation.isOnline ? 'is-offline' : connectorInUse ? 'is-in-use' : 'is-online'
+                }`}
+              >
                 <i />
-                {matchedStation.isOnline ? 'Online' : 'Offline'}
+                {!matchedStation.isOnline ? 'Offline' : connectorInUse ? 'In Use' : 'Online'}
               </span>
             </div>
 
@@ -517,7 +529,15 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                   <span>per kWh</span>
                 </div>
                 <div>
-                  <strong>{matchedStation.isOnline ? matchedConnector.status : 'Offline'}</strong>
+                  <strong>
+                    {!matchedStation.isOnline
+                      ? 'Offline'
+                      : connectorInUse
+                        ? 'In Use'
+                        : matchedConnector.status === 'Preparing'
+                          ? 'Plugged In'
+                          : matchedConnector.status}
+                  </strong>
                   <span>Live Status</span>
                 </div>
               </div>
@@ -548,7 +568,14 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
               </div>
             )}
 
-            {matchedStation.isOnline && !hasEnoughBalance && (
+            {connectorInUse && (
+              <div className="wp-support-alert is-error">
+                <AlertTriangle size={15} />
+                <span>This outlet is currently in use by another vehicle. Please pick another available outlet.</span>
+              </div>
+            )}
+
+            {matchedStation.isOnline && !connectorInUse && !hasEnoughBalance && (
               <div className="wp-support-alert is-error">
                 <AlertTriangle size={15} />
                 <span>Minimum GH₵ 5.00 prepaid balance required to start charging. Top up your wallet first.</span>
@@ -556,7 +583,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
             )}
 
             <div className="wp-qr-result-actions">
-              {matchedStation.isOnline && !hasEnoughBalance ? (
+              {matchedStation.isOnline && !connectorInUse && !hasEnoughBalance ? (
                 <button
                   type="button"
                   className="wp-primary-button"
@@ -584,9 +611,11 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                   <span>
                     {!matchedStation.isOnline
                       ? 'Station Offline · Unavailable'
-                      : !connectorAvailable
-                      ? `${matchedConnector.label || 'Outlet'} is ${matchedConnector.status}`
-                      : `Start Charging · ${matchedConnector.label || `Outlet ${matchedConnector.connectorId}`}`}
+                      : connectorInUse
+                        ? `${matchedConnector.label || 'Outlet'} · Currently In Use`
+                        : !connectorAvailable
+                          ? `${matchedConnector.label || 'Outlet'} is ${matchedConnector.status}`
+                          : `Start Charging · ${matchedConnector.label || `Outlet ${matchedConnector.connectorId}`}`}
                   </span>
                 </button>
               )}
