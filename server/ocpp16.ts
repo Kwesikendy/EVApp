@@ -380,8 +380,20 @@ export interface ChargerTransactionEvent {
   replay: boolean;
 }
 
+export interface SocketLifecycleEvent {
+  type: 'WS_CONNECTED' | 'WS_DISCONNECTED';
+  chargeBoxId: string;
+  remoteAddress: string;
+  subprotocol?: string;
+  reason?: string;
+  closeCode?: number;
+  durationSeconds?: number;
+  hadActiveSessions?: number;
+}
+
 export interface Ocpp16EngineContext {
   onChargerTransactionEvent?: (event: ChargerTransactionEvent) => void;
+  onSocketLifecycleEvent?: (event: SocketLifecycleEvent) => void;
   getStations: () => ChargingStation[];
   getActiveSession: (chargeBoxId?: string, connectorId?: number, transactionId?: number) => ActiveTelemetrySession | null;
   getAllActiveSessions?: () => ActiveTelemetrySession[];
@@ -1018,6 +1030,7 @@ export class Ocpp16Engine {
             session.meterStopWh = meterStartWh;
             session.isRealHardware = isRealHardware;
             this.lastTransactionByConnector.set(`${chargeBoxId}:${conn ? conn.connectorId : connectorId}`, transactionId);
+            this.ctx.onMeterValuesUpdate?.(session);
           }
         }
 
@@ -1785,8 +1798,15 @@ export class Ocpp16Engine {
       clearInterval(prevPing);
       this.pingIntervals.delete(chargeBoxId);
     }
+    // Enable OS-level TCP keep-alive so half-open 4G sockets are detected quickly
+    try {
+      (socket as any).setKeepAlive?.(true, 15000);
+    } catch {}
+
     const prevSocket = this.sockets.get(chargeBoxId);
-    if (prevSocket && prevSocket.socket !== socket && !prevSocket.socket.destroyed) {
+    const wasSuperseded = Boolean(prevSocket && prevSocket.socket !== socket && !prevSocket.socket.destroyed);
+    if (wasSuperseded && prevSocket) {
+      (prevSocket.socket as any).__wpDisconnectReason = 'SUPERSEDED_BY_NEW_CONNECTION';
       try {
         prevSocket.socket.destroy();
       } catch {}
@@ -1829,14 +1849,57 @@ export class Ocpp16Engine {
     }, 20000);
     this.pingIntervals.set(chargeBoxId, pingTimer);
 
-    // If a Stop command was queued while the charger briefly flickered, deliver it immediately on reconnect
+    // Reassociate any existing active sessions for this charger immediately upon reconnect
+    const activeForBox = (this.ctx.getAllActiveSessions?.() || []).filter(
+      (s) => this.normalizeChargeBoxId(s.stationId) === chargeBoxId && s.status === 'Charging'
+    );
+    for (const ses of activeForBox) {
+      this.restoreActiveSessionMeta(ses);
+    }
+
+    this.ctx.onSocketLifecycleEvent?.({
+      type: 'WS_CONNECTED',
+      chargeBoxId,
+      remoteAddress,
+      subprotocol,
+      reason: wasSuperseded ? 'RECONNECTED_REPLACED_PREVIOUS' : 'CONNECTED',
+      hadActiveSessions: activeForBox.length,
+    });
+
+    // Deliver any queued RemoteStopTransaction and trigger immediate telemetry refresh for reassociated sessions
     setTimeout(() => {
       if (this.sockets.get(chargeBoxId)?.socket === socket && !socket.destroyed) {
         this.flushPendingRemoteStops(chargeBoxId);
+        for (const ses of activeForBox) {
+          this.dispatchCentralSystemCommand(chargeBoxId, 'TriggerMessage', {
+            requestedMessage: 'MeterValues',
+            connectorId: ses.connectorId,
+          }).catch(() => {});
+        }
       }
-    }, 600);
+    }, 900);
 
-    socket.on('close', () => {
+    const connectedAtMs = Date.now();
+    socket.on('close', (hadError: boolean) => {
+      const closeReason =
+        (socket as any).__wpDisconnectReason ||
+        (hadError ? 'SOCKET_CLOSED_WITH_ERROR' : 'REMOTE_OR_PROXY_CLOSED');
+      const closeCode = (socket as any).__wpCloseCode;
+      const durationSeconds = Math.max(0, Math.round((Date.now() - connectedAtMs) / 1000));
+      const activeCount = (this.ctx.getAllActiveSessions?.() || []).filter(
+        (s) => this.normalizeChargeBoxId(s.stationId) === chargeBoxId && s.status === 'Charging'
+      ).length;
+
+      this.ctx.onSocketLifecycleEvent?.({
+        type: 'WS_DISCONNECTED',
+        chargeBoxId,
+        remoteAddress,
+        reason: closeReason,
+        closeCode,
+        durationSeconds,
+        hadActiveSessions: activeCount,
+      });
+
       const current = this.sockets.get(chargeBoxId);
       if (current && current.socket === socket) {
         this.sockets.delete(chargeBoxId);
@@ -2079,6 +2142,12 @@ export function attachOcpp16WebSocketServer(httpServer: http.Server, engine: Ocp
         engine.touchSocketActivity(chargeBoxId!);
 
         if (opcode === 0x08) {
+          const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1005;
+          const textReason = payload.length > 2 ? payload.subarray(2).toString('utf8').slice(0, 120) : '';
+          (socket as any).__wpCloseCode = code;
+          (socket as any).__wpDisconnectReason = textReason
+            ? `WS_CLOSE_${code}: ${textReason}`
+            : `WS_CLOSE_${code}`;
           sendWebSocketFrame(socket, 0x08, Buffer.alloc(0));
           socket.end();
           return;
@@ -2118,7 +2187,8 @@ export function attachOcpp16WebSocketServer(httpServer: http.Server, engine: Ocp
       processBuffer();
     });
 
-    socket.on('error', () => {
+    socket.on('error', (err: any) => {
+      (socket as any).__wpDisconnectReason = `TCP_ERROR: ${err?.code || err?.message || 'unknown'}`;
       socket.destroy();
     });
   });

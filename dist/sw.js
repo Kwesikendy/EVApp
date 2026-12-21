@@ -1,5 +1,5 @@
-// Wilpower cache v26 - verified RemoteStopTransaction (Accepted check + retry) and live-power session lock.
-const CACHE_NAME = 'wilpower-pwa-v26';
+// Wilpower cache v27 - persistent OCPP disconnect log, active-session reconnect reassociation, verified Escrow Guard, disconnect-proof Charging screen.
+const CACHE_NAME = 'wilpower-pwa-v27';
 
 const STATIC_ASSETS = [
   '/',

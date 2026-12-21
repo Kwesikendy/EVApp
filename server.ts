@@ -56,6 +56,12 @@ import {
   removePersistedActiveSession,
 } from './server/activeSessionsStore';
 import {
+  appendPersistentOcppEvent,
+  getPersistentOcppEvents,
+  initOcppEventLogStore,
+  toOcppMessages,
+} from './server/ocppEventLog';
+import {
   initSupportStore,
   createSupportTicket,
   getDriverTickets,
@@ -834,8 +840,64 @@ const ocpp16Engine = new Ocpp16Engine({
       payload,
     };
     OCPP_LOGS.unshift(msg);
-    if (OCPP_LOGS.length > 80) OCPP_LOGS.pop();
+    if (OCPP_LOGS.length > 150) OCPP_LOGS.pop();
+    const urgent =
+      action === 'StartTransaction' ||
+      action === 'StopTransaction' ||
+      action === 'RemoteStartTransaction' ||
+      action === 'RemoteStopTransaction' ||
+      action === 'BootNotification' ||
+      (action === 'StatusNotification' && payload?.status === 'Faulted');
+    appendPersistentOcppEvent(
+      {
+        id: msg.id,
+        timestamp: msg.timestamp,
+        chargeBoxId,
+        direction,
+        action: String(action),
+        messageTypeId,
+        uniqueId,
+        payload,
+      },
+      urgent
+    );
     return msg;
+  },
+  onSocketLifecycleEvent: (ev) => {
+    const id = `ws-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const ts = new Date().toISOString();
+    const payload = {
+      remoteAddress: ev.remoteAddress,
+      reason: ev.reason,
+      closeCode: ev.closeCode,
+      durationSeconds: ev.durationSeconds,
+      hadActiveSessions: ev.hadActiveSessions,
+      subprotocol: ev.subprotocol,
+    };
+    OCPP_LOGS.unshift({
+      id,
+      timestamp: ts,
+      chargeBoxId: ev.chargeBoxId,
+      direction: 'INCOMING',
+      action: ev.type as any,
+      messageTypeId: 2,
+      payload,
+    });
+    if (OCPP_LOGS.length > 150) OCPP_LOGS.pop();
+    appendPersistentOcppEvent(
+      {
+        id,
+        timestamp: ts,
+        chargeBoxId: ev.chargeBoxId,
+        direction: 'SYSTEM',
+        action: ev.type,
+        payload,
+      },
+      true
+    );
+    console.log(
+      `[OCPP Socket] ${ev.type} ${ev.chargeBoxId} (${ev.remoteAddress}) reason=${ev.reason || 'n/a'} dur=${ev.durationSeconds ?? 0}s active=${ev.hadActiveSessions ?? 0}`
+    );
   },
   onRemoteStartSession: ({ station, connectorId, idTag, transactionId }) => {
     const connector =
@@ -1032,21 +1094,39 @@ setInterval(() => {
     }
   }
 
-  // Every 15 seconds, release any orphaned heldEscrow when the driver has NO active charging session for > 45s
+  // Every 15 seconds, verify actual charger & transaction status before releasing any orphaned heldEscrow
   if (Math.floor(Date.now() / 1000) % 15 === 0) {
     const activePhones = new Set(
       Array.from(ACTIVE_SESSIONS.values())
         .map((s) => (s.driverPhone ? normalizeGhanaPhoneNumber(s.driverPhone) : ''))
         .filter(Boolean)
     );
+    const openChargerTxTags = new Set(
+      listChargerTransactions(60)
+        .filter((t) => t.status === 'IN_PROGRESS' && t.idTag)
+        .map((t) => String(t.idTag))
+    );
+    const anyChargerActivelyCharging = STATIONS.some((st) =>
+      st.connectors.some(
+        (c) =>
+          c.status === 'Charging' ||
+          c.status === 'SuspendedEV' ||
+          c.status === 'SuspendedEVSE' ||
+          c.status === 'Finishing'
+      )
+    );
     const nowMs = Date.now();
     for (const u of getAllUsers()) {
       const phone = normalizeGhanaPhoneNumber(u.phoneNumber);
-      if ((u.heldEscrow || 0) > 0 && !activePhones.has(phone)) {
+      const userIdTag = sanitizeOcppIdTag(phone);
+      const hasOpenChargerTx = openChargerTxTags.has(userIdTag);
+      const hasLiveSession = activePhones.has(phone);
+      // NEVER release escrow while a live session or open charger transaction exists for this driver
+      if ((u.heldEscrow || 0) > 0 && !hasLiveSession && !hasOpenChargerTx && !anyChargerActivelyCharging) {
         const firstSeen = ORPHAN_HOLD_FIRST_SEEN.get(phone);
         if (!firstSeen) {
           ORPHAN_HOLD_FIRST_SEEN.set(phone, nowMs);
-        } else if (nowMs - firstSeen >= 45_000) {
+        } else if (nowMs - firstSeen >= 120_000) {
           const stuckAmt = u.heldEscrow;
           settleAndReleaseEscrow(phone, 0, stuckAmt, {
             sessionId: `auto-release-${nowMs}`,
@@ -1054,7 +1134,9 @@ setInterval(() => {
             stationName: 'Wilpower Station 1',
           });
           ORPHAN_HOLD_FIRST_SEEN.delete(phone);
-          console.log(`[Escrow Guard] Auto-returned orphaned GH₵ ${stuckAmt.toFixed(2)} hold to ${phone} (no active session for 45s).`);
+          console.log(
+            `[Escrow Guard] Verified zero active/open charger transactions for ${phone} (>120s). Returned orphaned GH₵ ${stuckAmt.toFixed(2)} hold.`
+          );
         }
       } else {
         ORPHAN_HOLD_FIRST_SEEN.delete(phone);
@@ -1594,7 +1676,8 @@ app.patch('/api/admin/support/tickets/:id/status', requireAdmin, (req, res) => {
 });
 
 app.get('/api/admin/ocpp/logs', requireAdmin, (_req, res) => {
-  res.json(OCPP_LOGS);
+  const persisted = getPersistentOcppEvents(150);
+  res.json(persisted.length > 0 ? persisted : OCPP_LOGS);
 });
 
 app.post('/api/admin/ocpp/command', requireAdmin, async (req, res) => {
@@ -2922,6 +3005,11 @@ async function startServer() {
   await initUserStore();
   await initChargingLedgerStore(getAllUsers());
   await initChargerLedgerStore();
+  await initOcppEventLogStore();
+  const persistedLogs = toOcppMessages(120);
+  if (persistedLogs.length > 0) {
+    OCPP_LOGS.splice(0, OCPP_LOGS.length, ...persistedLogs);
+  }
   ocpp16Engine.seedTransactionCounter(getHighestRecordedTransactionId());
   const restoredSessions = await initActiveSessionsStore();
   for (const ses of restoredSessions) {

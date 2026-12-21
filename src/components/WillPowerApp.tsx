@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -412,7 +412,18 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
   const [search, setSearch] = useState('');
   const [connectorFilter, setConnectorFilter] = useState<'ALL' | 'CCS2' | 'GB/T'>('ALL');
   const [wallet, setWallet] = useState<WalletState>(defaultWallet);
-  const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
+  const ACTIVE_SESSION_CACHE_KEY = 'wilpower_active_session_v1';
+  const [activeSession, setActiveSession] = useState<ActiveSession | null>(() => {
+    try {
+      const raw = localStorage.getItem('wilpower_active_session_v1');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && parsed.sessionId && parsed.status === 'Charging' ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
+  const nullSessionMissesRef = useRef(0);
   const [ocppLogs, setOcppLogs] = useState<any[]>([]);
   const [ocppStatus, setOcppStatus] = useState<any>(null);
   const [hmiTab, setHmiTab] = useState<'outletA' | 'outletB' | 'setup'>('outletA');
@@ -530,7 +541,25 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       }
       if (sessionRes.ok) {
         const nextSession = await sessionRes.json();
-        setActiveSession(nextSession?.session || null);
+        if (nextSession?.session) {
+          nullSessionMissesRef.current = 0;
+          setActiveSession(nextSession.session);
+          try {
+            localStorage.setItem(ACTIVE_SESSION_CACHE_KEY, JSON.stringify(nextSession.session));
+          } catch {}
+        } else {
+          nullSessionMissesRef.current += 1;
+          if (nullSessionMissesRef.current >= 2) {
+            nullSessionMissesRef.current = 2;
+      setActiveSession(null);
+      try {
+        localStorage.removeItem(ACTIVE_SESSION_CACHE_KEY);
+      } catch {}
+            try {
+              localStorage.removeItem(ACTIVE_SESSION_CACHE_KEY);
+            } catch {}
+          }
+        }
       }
       if (ocppRes.ok) {
         const nextLogs = await ocppRes.json();
@@ -2002,7 +2031,12 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                         </div>
                       )}
 
-                      {activeSession.currentPowerKw <= 0 && (
+                      {(!backendOnline || (activeStationObj && !activeStationObj.isOnline)) ? (
+                        <div className="wp-handshake-pill" style={{ borderColor: 'rgba(251, 191, 36, 0.45)', color: '#fde68a' }}>
+                          <span className="wp-status-dot" style={{ background: '#fbbf24' }} />
+                          <span>Reconnecting to charger... Your session is still active. You can still tap Stop Charging anytime.</span>
+                        </div>
+                      ) : activeSession.currentPowerKw <= 0 && (
                         <div className="wp-handshake-pill">
                           <span className="wp-status-dot" />
                           <span>Connected to charger. Waiting for your car to begin drawing power...</span>

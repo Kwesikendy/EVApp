@@ -4,8 +4,8 @@ import { createRequire } from 'module'; const require = createRequire(import.met
 import "dotenv/config";
 import http from "http";
 import express from "express";
-import path7 from "path";
-import fs7 from "fs";
+import path8 from "path";
+import fs8 from "fs";
 
 // server/auth.ts
 import { Pool } from "pg";
@@ -2113,10 +2113,139 @@ function removePersistedActiveSession(sessionId, allRemaining) {
   }
 }
 
-// server/support.ts
+// server/ocppEventLog.ts
 import fs5 from "fs";
 import os5 from "os";
 import path5 from "path";
+var DATA_DIR5 = process.env.VERCEL ? path5.join("/tmp", "xcharge-data") : process.cwd().includes("hbuilds") ? path5.join(os5.homedir(), ".wilpower-data") : path5.join(process.cwd(), "data");
+var EVENTS_FILE = path5.join(DATA_DIR5, "ocpp-events.json");
+var MAX_EVENTS = 500;
+var EVENTS = [];
+var flushTimer = null;
+function readDisk() {
+  try {
+    if (!fs5.existsSync(EVENTS_FILE)) return [];
+    const parsed = JSON.parse(fs5.readFileSync(EVENTS_FILE, "utf-8"));
+    return Array.isArray(parsed) ? parsed.slice(0, MAX_EVENTS) : [];
+  } catch {
+    return [];
+  }
+}
+function writeDisk() {
+  try {
+    if (!fs5.existsSync(DATA_DIR5)) fs5.mkdirSync(DATA_DIR5, { recursive: true });
+    const tmp = `${EVENTS_FILE}.tmp`;
+    fs5.writeFileSync(tmp, JSON.stringify(EVENTS.slice(0, MAX_EVENTS), null, 2), "utf-8");
+    fs5.renameSync(tmp, EVENTS_FILE);
+  } catch {
+  }
+}
+function flushToCloud() {
+  writeDisk();
+  const { mysql: mysql4, pg } = getLedgerSqlPools();
+  const payload = JSON.stringify(EVENTS.slice(0, MAX_EVENTS));
+  if (mysql4) {
+    void mysql4.query(
+      `INSERT INTO wilpower_ocpp_events (id, data)
+         VALUES ('latest', ?)
+         ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = CURRENT_TIMESTAMP`,
+      [payload]
+    ).catch(() => {
+    });
+  } else if (pg) {
+    void pg.query(
+      `INSERT INTO wilpower_ocpp_events (id, data, updated_at)
+         VALUES ('latest', $1::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+      [payload]
+    ).catch(() => {
+    });
+  }
+}
+function scheduleFlush(immediate = false) {
+  if (immediate) {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    flushToCloud();
+    return;
+  }
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    flushToCloud();
+  }, 4e3);
+}
+EVENTS = readDisk();
+async function initOcppEventLogStore() {
+  const { mysql: mysql4, pg } = getLedgerSqlPools();
+  try {
+    if (mysql4) {
+      await mysql4.query(`
+        CREATE TABLE IF NOT EXISTS wilpower_ocpp_events (
+          id VARCHAR(64) PRIMARY KEY,
+          data LONGTEXT NOT NULL,
+          updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+      `);
+      const [rows] = await mysql4.query("SELECT data FROM wilpower_ocpp_events WHERE id = 'latest'");
+      const raw = rows?.[0]?.data;
+      if (raw) {
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          EVENTS = parsed.slice(0, MAX_EVENTS);
+        }
+      }
+    } else if (pg) {
+      await pg.query(`
+        CREATE TABLE IF NOT EXISTS wilpower_ocpp_events (
+          id TEXT PRIMARY KEY,
+          data JSONB NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      const res = await pg.query("SELECT data FROM wilpower_ocpp_events WHERE id = 'latest'");
+      const parsed = res.rows?.[0]?.data;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        EVENTS = parsed.slice(0, MAX_EVENTS);
+      }
+    }
+    console.log(`[OCPP Event Log] Loaded ${EVENTS.length} persisted OCPP & connection events.`);
+  } catch (err) {
+    console.warn("[OCPP Event Log] Cloud init warning:", err?.message || err);
+  }
+  return EVENTS;
+}
+function appendPersistentOcppEvent(event, immediate = false) {
+  const isRoutineHeartbeatReply = event.action === "Heartbeat" && event.direction === "OUTGOING";
+  if (isRoutineHeartbeatReply) return;
+  EVENTS.unshift(event);
+  if (EVENTS.length > MAX_EVENTS) {
+    EVENTS.length = MAX_EVENTS;
+  }
+  scheduleFlush(immediate);
+}
+function getPersistentOcppEvents(limit = 150) {
+  return EVENTS.slice(0, limit);
+}
+function toOcppMessages(limit = 80) {
+  return EVENTS.slice(0, limit).map((e) => ({
+    id: e.id,
+    timestamp: e.timestamp,
+    chargeBoxId: e.chargeBoxId,
+    direction: e.direction === "OUTGOING" ? "OUTGOING" : "INCOMING",
+    action: e.action,
+    messageTypeId: e.messageTypeId ?? 2,
+    uniqueId: e.uniqueId,
+    payload: e.payload
+  }));
+}
+
+// server/support.ts
+import fs6 from "fs";
+import os6 from "os";
+import path6 from "path";
 import { Pool as Pool3 } from "pg";
 import mysql3 from "mysql2/promise";
 var VALID_CATEGORIES = [
@@ -2126,8 +2255,8 @@ var VALID_CATEGORIES = [
   "Station Hardware",
   "General Inquiry"
 ];
-var DATA_DIR5 = process.env.VERCEL ? path5.join("/tmp", "xcharge-data") : process.cwd().includes("hbuilds") ? path5.join(os5.homedir(), ".wilpower-data") : path5.join(process.cwd(), "data");
-var TICKETS_FILE = path5.join(DATA_DIR5, "support-tickets.json");
+var DATA_DIR6 = process.env.VERCEL ? path6.join("/tmp", "xcharge-data") : process.cwd().includes("hbuilds") ? path6.join(os6.homedir(), ".wilpower-data") : path6.join(process.cwd(), "data");
+var TICKETS_FILE = path6.join(DATA_DIR6, "support-tickets.json");
 var TICKETS_DB = /* @__PURE__ */ new Map();
 function cleanEnv3(val) {
   return (val || "").replace(/^["']|["']$/g, "").trim();
@@ -2184,8 +2313,8 @@ function ensurePgPool3() {
 }
 function loadTicketsFromDisk() {
   try {
-    if (!fs5.existsSync(TICKETS_FILE)) return;
-    const raw = fs5.readFileSync(TICKETS_FILE, "utf-8");
+    if (!fs6.existsSync(TICKETS_FILE)) return;
+    const raw = fs6.readFileSync(TICKETS_FILE, "utf-8");
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
       for (const item of parsed) {
@@ -2201,11 +2330,11 @@ function loadTicketsFromDisk() {
 loadTicketsFromDisk();
 function saveTicketsToDisk() {
   try {
-    if (!fs5.existsSync(DATA_DIR5)) {
-      fs5.mkdirSync(DATA_DIR5, { recursive: true });
+    if (!fs6.existsSync(DATA_DIR6)) {
+      fs6.mkdirSync(DATA_DIR6, { recursive: true });
     }
     const list = Array.from(TICKETS_DB.values());
-    fs5.writeFileSync(TICKETS_FILE, JSON.stringify(list, null, 2), "utf-8");
+    fs6.writeFileSync(TICKETS_FILE, JSON.stringify(list, null, 2), "utf-8");
   } catch (err) {
     console.error("[Wilpower Support DB] Failed to persist local tickets:", err?.message || err);
   }
@@ -2475,10 +2604,10 @@ function parseMetadata(value) {
   }
   return {};
 }
-async function paystackRequest(path8, init) {
+async function paystackRequest(path9, init) {
   const key = secretKey();
   if (!key) throw new Error("PAYSTACK_SECRET_KEY is not configured on the server.");
-  const response = await fetch(`${PAYSTACK_API_URL}${path8}`, {
+  const response = await fetch(`${PAYSTACK_API_URL}${path9}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${key}`,
@@ -2623,14 +2752,14 @@ function settlePaystackTransaction(transaction) {
 
 // server/admin.ts
 import crypto3 from "crypto";
-import fs6 from "fs";
-import path6 from "path";
+import fs7 from "fs";
+import path7 from "path";
 var ADMIN_COOKIE = "wilpower_admin_session";
 var SESSION_TTL_SECONDS = 60 * 60 * 8;
 var DEFAULT_ADMIN_EMAIL = "admin@wilpower.local";
 var DEFAULT_ADMIN_PASSWORD = "WilpowerLocalAdmin!2026";
-var ADMIN_DATA_DIR = process.env.VERCEL ? path6.join("/tmp", "xcharge-data") : path6.join(process.cwd(), "data");
-var ADMIN_PASSWORD_FILE = path6.join(ADMIN_DATA_DIR, "admin-password.json");
+var ADMIN_DATA_DIR = process.env.VERCEL ? path7.join("/tmp", "xcharge-data") : path7.join(process.cwd(), "data");
+var ADMIN_PASSWORD_FILE = path7.join(ADMIN_DATA_DIR, "admin-password.json");
 function isProduction() {
   return process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
 }
@@ -2651,8 +2780,8 @@ function configuredCredentials() {
 }
 function readPasswordOverride() {
   try {
-    if (!fs6.existsSync(ADMIN_PASSWORD_FILE)) return null;
-    const value = JSON.parse(fs6.readFileSync(ADMIN_PASSWORD_FILE, "utf8"));
+    if (!fs7.existsSync(ADMIN_PASSWORD_FILE)) return null;
+    const value = JSON.parse(fs7.readFileSync(ADMIN_PASSWORD_FILE, "utf8"));
     return value?.salt && value?.hash ? value : null;
   } catch {
     return null;
@@ -2688,8 +2817,8 @@ function hasConfiguredPasswordOverride() {
 function savePasswordOverride(password) {
   const hashed = hashPassword(password);
   try {
-    if (!fs6.existsSync(ADMIN_DATA_DIR)) fs6.mkdirSync(ADMIN_DATA_DIR, { recursive: true });
-    fs6.writeFileSync(ADMIN_PASSWORD_FILE, JSON.stringify({ ...hashed, changedAt: (/* @__PURE__ */ new Date()).toISOString() }, null, 2), "utf8");
+    if (!fs7.existsSync(ADMIN_DATA_DIR)) fs7.mkdirSync(ADMIN_DATA_DIR, { recursive: true });
+    fs7.writeFileSync(ADMIN_PASSWORD_FILE, JSON.stringify({ ...hashed, changedAt: (/* @__PURE__ */ new Date()).toISOString() }, null, 2), "utf8");
     return true;
   } catch (error) {
     console.error("[Admin Auth] Could not persist password change:", error);
@@ -3544,6 +3673,7 @@ var Ocpp16Engine = class {
             session.meterStopWh = meterStartWh;
             session.isRealHardware = isRealHardware;
             this.lastTransactionByConnector.set(`${chargeBoxId}:${conn ? conn.connectorId : connectorId}`, transactionId);
+            this.ctx.onMeterValuesUpdate?.(session);
           }
         }
         if (isRealHardware && meterStartWh > 0) {
@@ -4214,8 +4344,14 @@ var Ocpp16Engine = class {
       clearInterval(prevPing);
       this.pingIntervals.delete(chargeBoxId);
     }
+    try {
+      socket.setKeepAlive?.(true, 15e3);
+    } catch {
+    }
     const prevSocket = this.sockets.get(chargeBoxId);
-    if (prevSocket && prevSocket.socket !== socket && !prevSocket.socket.destroyed) {
+    const wasSuperseded = Boolean(prevSocket && prevSocket.socket !== socket && !prevSocket.socket.destroyed);
+    if (wasSuperseded && prevSocket) {
+      prevSocket.socket.__wpDisconnectReason = "SUPERSEDED_BY_NEW_CONNECTION";
       try {
         prevSocket.socket.destroy();
       } catch {
@@ -4254,12 +4390,49 @@ var Ocpp16Engine = class {
       }
     }, 2e4);
     this.pingIntervals.set(chargeBoxId, pingTimer);
+    const activeForBox = (this.ctx.getAllActiveSessions?.() || []).filter(
+      (s) => this.normalizeChargeBoxId(s.stationId) === chargeBoxId && s.status === "Charging"
+    );
+    for (const ses of activeForBox) {
+      this.restoreActiveSessionMeta(ses);
+    }
+    this.ctx.onSocketLifecycleEvent?.({
+      type: "WS_CONNECTED",
+      chargeBoxId,
+      remoteAddress,
+      subprotocol,
+      reason: wasSuperseded ? "RECONNECTED_REPLACED_PREVIOUS" : "CONNECTED",
+      hadActiveSessions: activeForBox.length
+    });
     setTimeout(() => {
       if (this.sockets.get(chargeBoxId)?.socket === socket && !socket.destroyed) {
         this.flushPendingRemoteStops(chargeBoxId);
+        for (const ses of activeForBox) {
+          this.dispatchCentralSystemCommand(chargeBoxId, "TriggerMessage", {
+            requestedMessage: "MeterValues",
+            connectorId: ses.connectorId
+          }).catch(() => {
+          });
+        }
       }
-    }, 600);
-    socket.on("close", () => {
+    }, 900);
+    const connectedAtMs = Date.now();
+    socket.on("close", (hadError) => {
+      const closeReason = socket.__wpDisconnectReason || (hadError ? "SOCKET_CLOSED_WITH_ERROR" : "REMOTE_OR_PROXY_CLOSED");
+      const closeCode = socket.__wpCloseCode;
+      const durationSeconds = Math.max(0, Math.round((Date.now() - connectedAtMs) / 1e3));
+      const activeCount = (this.ctx.getAllActiveSessions?.() || []).filter(
+        (s) => this.normalizeChargeBoxId(s.stationId) === chargeBoxId && s.status === "Charging"
+      ).length;
+      this.ctx.onSocketLifecycleEvent?.({
+        type: "WS_DISCONNECTED",
+        chargeBoxId,
+        remoteAddress,
+        reason: closeReason,
+        closeCode,
+        durationSeconds,
+        hadActiveSessions: activeCount
+      });
       const current = this.sockets.get(chargeBoxId);
       if (current && current.socket === socket) {
         this.sockets.delete(chargeBoxId);
@@ -4458,6 +4631,10 @@ function attachOcpp16WebSocketServer(httpServer, engine) {
         }
         engine.touchSocketActivity(chargeBoxId);
         if (opcode === 8) {
+          const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1005;
+          const textReason = payload.length > 2 ? payload.subarray(2).toString("utf8").slice(0, 120) : "";
+          socket.__wpCloseCode = code;
+          socket.__wpDisconnectReason = textReason ? `WS_CLOSE_${code}: ${textReason}` : `WS_CLOSE_${code}`;
           sendWebSocketFrame(socket, 8, Buffer.alloc(0));
           socket.end();
           return;
@@ -4493,7 +4670,8 @@ function attachOcpp16WebSocketServer(httpServer, engine) {
       buffer = Buffer.concat([buffer, chunk]);
       processBuffer();
     });
-    socket.on("error", () => {
+    socket.on("error", (err) => {
+      socket.__wpDisconnectReason = `TCP_ERROR: ${err?.code || err?.message || "unknown"}`;
       socket.destroy();
     });
   });
@@ -4561,7 +4739,7 @@ app.use((req, _res, next) => {
   }
   next();
 });
-var publicDir = path7.join(process.cwd(), "public");
+var publicDir = path8.join(process.cwd(), "public");
 app.use(express.static(publicDir));
 app.get(
   [
@@ -4571,11 +4749,11 @@ app.get(
   ],
   (_req, res) => {
     const candidateFiles = [
-      path7.join(publicDir, "electric_vehicle_charging.mp4"),
-      path7.join(publicDir, "electric vehical charging.mp4")
+      path8.join(publicDir, "electric_vehicle_charging.mp4"),
+      path8.join(publicDir, "electric vehical charging.mp4")
     ];
     for (const file of candidateFiles) {
-      if (fs7.existsSync(file)) {
+      if (fs8.existsSync(file)) {
         return res.sendFile(file);
       }
     }
@@ -4584,10 +4762,10 @@ app.get(
 );
 app.post("/api/upload-video", express.raw({ type: "*/*", limit: "100mb" }), (req, res) => {
   try {
-    const target1 = path7.join(publicDir, "electric_vehicle_charging.mp4");
-    const target2 = path7.join(publicDir, "electric vehical charging.mp4");
-    fs7.writeFileSync(target1, req.body);
-    fs7.writeFileSync(target2, req.body);
+    const target1 = path8.join(publicDir, "electric_vehicle_charging.mp4");
+    const target2 = path8.join(publicDir, "electric vehical charging.mp4");
+    fs8.writeFileSync(target1, req.body);
+    fs8.writeFileSync(target2, req.body);
     res.json({ success: true, url: "/electric_vehicle_charging.mp4" });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -5142,8 +5320,58 @@ var ocpp16Engine = new Ocpp16Engine({
       payload
     };
     OCPP_LOGS.unshift(msg);
-    if (OCPP_LOGS.length > 80) OCPP_LOGS.pop();
+    if (OCPP_LOGS.length > 150) OCPP_LOGS.pop();
+    const urgent = action === "StartTransaction" || action === "StopTransaction" || action === "RemoteStartTransaction" || action === "RemoteStopTransaction" || action === "BootNotification" || action === "StatusNotification" && payload?.status === "Faulted";
+    appendPersistentOcppEvent(
+      {
+        id: msg.id,
+        timestamp: msg.timestamp,
+        chargeBoxId,
+        direction,
+        action: String(action),
+        messageTypeId,
+        uniqueId,
+        payload
+      },
+      urgent
+    );
     return msg;
+  },
+  onSocketLifecycleEvent: (ev) => {
+    const id = `ws-${Date.now()}-${Math.floor(Math.random() * 1e3)}`;
+    const ts = (/* @__PURE__ */ new Date()).toISOString();
+    const payload = {
+      remoteAddress: ev.remoteAddress,
+      reason: ev.reason,
+      closeCode: ev.closeCode,
+      durationSeconds: ev.durationSeconds,
+      hadActiveSessions: ev.hadActiveSessions,
+      subprotocol: ev.subprotocol
+    };
+    OCPP_LOGS.unshift({
+      id,
+      timestamp: ts,
+      chargeBoxId: ev.chargeBoxId,
+      direction: "INCOMING",
+      action: ev.type,
+      messageTypeId: 2,
+      payload
+    });
+    if (OCPP_LOGS.length > 150) OCPP_LOGS.pop();
+    appendPersistentOcppEvent(
+      {
+        id,
+        timestamp: ts,
+        chargeBoxId: ev.chargeBoxId,
+        direction: "SYSTEM",
+        action: ev.type,
+        payload
+      },
+      true
+    );
+    console.log(
+      `[OCPP Socket] ${ev.type} ${ev.chargeBoxId} (${ev.remoteAddress}) reason=${ev.reason || "n/a"} dur=${ev.durationSeconds ?? 0}s active=${ev.hadActiveSessions ?? 0}`
+    );
   },
   onRemoteStartSession: ({ station, connectorId, idTag, transactionId }) => {
     const connector = station.connectors.find((c) => c.connectorId === connectorId || c.id === connectorId) || station.connectors[0];
@@ -5309,14 +5537,25 @@ setInterval(() => {
     const activePhones = new Set(
       Array.from(ACTIVE_SESSIONS.values()).map((s) => s.driverPhone ? normalizeGhanaPhoneNumber(s.driverPhone) : "").filter(Boolean)
     );
+    const openChargerTxTags = new Set(
+      listChargerTransactions(60).filter((t) => t.status === "IN_PROGRESS" && t.idTag).map((t) => String(t.idTag))
+    );
+    const anyChargerActivelyCharging = STATIONS.some(
+      (st) => st.connectors.some(
+        (c) => c.status === "Charging" || c.status === "SuspendedEV" || c.status === "SuspendedEVSE" || c.status === "Finishing"
+      )
+    );
     const nowMs = Date.now();
     for (const u of getAllUsers()) {
       const phone = normalizeGhanaPhoneNumber(u.phoneNumber);
-      if ((u.heldEscrow || 0) > 0 && !activePhones.has(phone)) {
+      const userIdTag = sanitizeOcppIdTag(phone);
+      const hasOpenChargerTx = openChargerTxTags.has(userIdTag);
+      const hasLiveSession = activePhones.has(phone);
+      if ((u.heldEscrow || 0) > 0 && !hasLiveSession && !hasOpenChargerTx && !anyChargerActivelyCharging) {
         const firstSeen = ORPHAN_HOLD_FIRST_SEEN.get(phone);
         if (!firstSeen) {
           ORPHAN_HOLD_FIRST_SEEN.set(phone, nowMs);
-        } else if (nowMs - firstSeen >= 45e3) {
+        } else if (nowMs - firstSeen >= 12e4) {
           const stuckAmt = u.heldEscrow;
           settleAndReleaseEscrow(phone, 0, stuckAmt, {
             sessionId: `auto-release-${nowMs}`,
@@ -5324,7 +5563,9 @@ setInterval(() => {
             stationName: "Wilpower Station 1"
           });
           ORPHAN_HOLD_FIRST_SEEN.delete(phone);
-          console.log(`[Escrow Guard] Auto-returned orphaned GH\u20B5 ${stuckAmt.toFixed(2)} hold to ${phone} (no active session for 45s).`);
+          console.log(
+            `[Escrow Guard] Verified zero active/open charger transactions for ${phone} (>120s). Returned orphaned GH\u20B5 ${stuckAmt.toFixed(2)} hold.`
+          );
         }
       } else {
         ORPHAN_HOLD_FIRST_SEEN.delete(phone);
@@ -5790,7 +6031,8 @@ app.patch("/api/admin/support/tickets/:id/status", requireAdmin, (req, res) => {
   res.json({ success: true, ticket: updated });
 });
 app.get("/api/admin/ocpp/logs", requireAdmin, (_req, res) => {
-  res.json(OCPP_LOGS);
+  const persisted = getPersistentOcppEvents(150);
+  res.json(persisted.length > 0 ? persisted : OCPP_LOGS);
 });
 app.post("/api/admin/ocpp/command", requireAdmin, async (req, res) => {
   try {
@@ -6894,6 +7136,11 @@ async function startServer() {
   await initUserStore();
   await initChargingLedgerStore(getAllUsers());
   await initChargerLedgerStore();
+  await initOcppEventLogStore();
+  const persistedLogs = toOcppMessages(120);
+  if (persistedLogs.length > 0) {
+    OCPP_LOGS.splice(0, OCPP_LOGS.length, ...persistedLogs);
+  }
   ocpp16Engine.seedTransactionCounter(getHighestRecordedTransactionId());
   const restoredSessions = await initActiveSessionsStore();
   for (const ses of restoredSessions) {
@@ -6913,19 +7160,19 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const entryDir = process.argv[1] ? path7.dirname(path7.resolve(process.argv[1])) : process.cwd();
+    const entryDir = process.argv[1] ? path8.dirname(path8.resolve(process.argv[1])) : process.cwd();
     const candidateDistPaths = [
-      path7.join(entryDir, "dist"),
-      path7.resolve(entryDir, "..", "dist"),
-      path7.resolve(entryDir, "..", "public_html"),
-      path7.resolve(entryDir, "..", "public"),
-      path7.join(process.cwd(), "dist"),
-      path7.resolve(process.cwd(), "..", "dist")
+      path8.join(entryDir, "dist"),
+      path8.resolve(entryDir, "..", "dist"),
+      path8.resolve(entryDir, "..", "public_html"),
+      path8.resolve(entryDir, "..", "public"),
+      path8.join(process.cwd(), "dist"),
+      path8.resolve(process.cwd(), "..", "dist")
     ];
-    const distPath = candidateDistPaths.find((p) => fs7.existsSync(path7.join(p, "index.html"))) || candidateDistPaths[0];
+    const distPath = candidateDistPaths.find((p) => fs8.existsSync(path8.join(p, "index.html"))) || candidateDistPaths[0];
     app.use(express.static(distPath));
     app.get("*", (_req, res) => {
-      res.sendFile(path7.join(distPath, "index.html"));
+      res.sendFile(path8.join(distPath, "index.html"));
     });
   }
   httpServer.listen(PORT, "0.0.0.0", () => {
