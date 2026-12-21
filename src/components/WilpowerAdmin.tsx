@@ -554,7 +554,6 @@ export function WilpowerAdmin() {
             </div>
           </div>
 
-          <span className="wa-eyebrow">ISOLATED ADMIN PORTAL</span>
           <h1>Operator Sign In</h1>
           <p>
             Sign in to monitor Wilpower Station 1 and Wilpower Station 2, active charging sessions, and Ghana Cedi revenue.
@@ -691,7 +690,6 @@ export function WilpowerAdmin() {
           </button>
 
           <div>
-            <span className="wa-topbar-kicker">WILPOWER OPERATIONS PORTAL</span>
             <h2>{navItems.find((item) => item.id === view)?.label}</h2>
           </div>
 
@@ -721,12 +719,10 @@ export function WilpowerAdmin() {
             <section className="wa-section">
               <div className="wa-page-heading">
                 <div>
-                  <span className="wa-eyebrow">LIVE NETWORK HEALTH</span>
-                  <h1>Ghana Charging Control Plane.</h1>
+                  <h1>Dashboard</h1>
                   <p>Live station status, active charging sessions, and Ghana Cedi revenue across Wilpower Station 1 and Wilpower Station 2.</p>
                 </div>
                 <div className="wa-page-status">
-                  <span className="wa-live-dot" />
                   <span>Updated {overview?.generatedAt ? new Date(overview.generatedAt).toLocaleTimeString() : 'now'}</span>
                 </div>
               </div>
@@ -773,8 +769,7 @@ export function WilpowerAdmin() {
                 <div className="wa-panel wa-network-panel">
                   <div className="wa-panel-heading">
                     <div>
-                      <span className="wa-eyebrow">GEOSPATIAL TELEMETRY</span>
-                      <h3>Kumasi Charging Hub</h3>
+                      <h3>Stations</h3>
                     </div>
                     <button type="button" className="wa-inline-button" onClick={() => setView('stations')}>
                       <span>Manage stations</span>
@@ -782,19 +777,22 @@ export function WilpowerAdmin() {
                     </button>
                   </div>
 
-                  <div className="wa-network-map">
-                    <div className="wa-map-grid-lines" />
-                    <div className="wa-map-orbit wa-orbit-one" />
-                    <div className="wa-map-orbit wa-orbit-two" />
-                    <div className="wa-map-center">
-                      <MapPin size={18} />
-                      <span>KUMASI COMMAND</span>
-                      <b>6.6697 N · -1.5996 W</b>
-                    </div>
+                  <div className="wa-ledger-table">
                     {stations.map((station) => (
-                      <div key={station.id} className={`wa-network-pin ${station.isOnline ? 'is-online' : 'is-offline'}`} style={{ top: '48%', left: '53%' }}>
+                      <div className="wa-ledger-row wa-ledger-4" key={station.id}>
+                        <span>
+                          <strong>{station.name}</strong>
+                          <small>{station.connectors.length > 1 ? 'Two outlets' : 'One outlet'}</small>
+                        </span>
+                        <span>{station.isOnline ? 'Online' : 'Offline'}</span>
+                        <span>
+                          {station.connectors.map((c) => (
+                            <small key={c.connectorId}>
+                              {c.label || `Outlet ${c.connectorId}`}: {c.status}
+                            </small>
+                          ))}
+                        </span>
                         <span />
-                        <strong>{station.name || station.stationId} · {station.isOnline ? 'ONLINE' : 'OFFLINE'}</strong>
                       </div>
                     ))}
                   </div>
@@ -803,8 +801,7 @@ export function WilpowerAdmin() {
                 <div className="wa-panel wa-alert-panel">
                   <div className="wa-panel-heading">
                     <div>
-                      <span className="wa-eyebrow">PRIORITY ALERTS</span>
-                      <h3>Hardware Exceptions</h3>
+                      <h3>Charger faults</h3>
                     </div>
                     <AlertTriangle size={17} />
                   </div>
@@ -822,7 +819,7 @@ export function WilpowerAdmin() {
                   ) : (
                     <div className="wa-empty-state">
                       <CheckCircle2 size={24} />
-                      <strong>Zero active hardware faults</strong>
+                      <strong>No faults</strong>
                       <span>All outlets are operating normally with no active faults.</span>
                     </div>
                   )}
@@ -832,7 +829,6 @@ export function WilpowerAdmin() {
               <div className="wa-panel" style={{ marginTop: 18 }}>
                 <div className="wa-panel-heading">
                   <div>
-                    <span className="wa-eyebrow">NETWORK ENERGY LEDGER</span>
                     <h3>Recent Charging History &amp; Kilowatts Charged</h3>
                   </div>
                   <button type="button" className="wa-inline-button" onClick={() => setView('customers')}>
@@ -877,7 +873,7 @@ export function WilpowerAdmin() {
               <div className="wa-panel" style={{ marginTop: 18 }}>
                 <div className="wa-panel-heading">
                   <div>
-                    <span className="wa-eyebrow">WALLET &amp; PAYMENT LEDGER · {formatGhs(overview?.energy?.totalTopupsGhs ?? 0)} TOTAL</span>
+                    <span style={{ color: '#93a796', fontSize: 12 }}>{formatGhs(overview?.energy?.totalTopupsGhs ?? 0)} deposited in total</span>
                     <h3>Recent Payment &amp; Top-Up History</h3>
                   </div>
                   <button type="button" className="wa-inline-button" onClick={() => setView('customers')}>
@@ -927,7 +923,6 @@ export function WilpowerAdmin() {
             <section className="wa-section">
               <div className="wa-page-heading">
                 <div>
-                  <span className="wa-eyebrow">STATION REGISTRY & COMMISSIONING</span>
                   <h1>Charge Points & Connectors.</h1>
                   <p>Live OCPP 1.6 Edition 2 status and the 5-step MaxPower VCP160 physical commissioning runbook.</p>
                 </div>
@@ -1032,7 +1027,6 @@ export function WilpowerAdmin() {
               <div className="wa-panel wa-next-panel" style={{ marginTop: 16 }}>
                 <div className="wa-panel-heading">
                   <div>
-                    <span className="wa-eyebrow">MAXPOWER VCP160 · 5-STEP HMI COMMISSIONING GUIDE</span>
                     <h3>Physical Charger Setup Parameters</h3>
                   </div>
                   <Wrench size={17} />
@@ -1094,7 +1088,6 @@ export function WilpowerAdmin() {
             <section className="wa-section">
               <div className="wa-page-heading">
                 <div>
-                  <span className="wa-eyebrow">DRIVER ACCOUNTS &amp; PRICING</span>
                   <h1>Customer Accounts &amp; History.</h1>
                   <p>View registered drivers, inspect wallet balances and charging history, and set customer-specific GH₵/kWh pricing.</p>
                 </div>
@@ -1116,7 +1109,6 @@ export function WilpowerAdmin() {
                 <div className="wa-panel">
                   <div className="wa-panel-heading">
                     <div>
-                      <span className="wa-eyebrow">ACCOUNTS ({filteredCustomers.length})</span>
                       <h3>Registered Drivers</h3>
                     </div>
                     <Users size={18} />
@@ -1161,7 +1153,6 @@ export function WilpowerAdmin() {
                 <div className="wa-panel">
                   <div className="wa-panel-heading">
                     <div>
-                      <span className="wa-eyebrow">ACCOUNT DETAIL &amp; CHARGING HISTORY</span>
                       <h3>{selectedCustomer ? selectedCustomer.displayName : 'Select a Customer'}</h3>
                     </div>
                     <Coins size={18} />
@@ -1406,7 +1397,6 @@ export function WilpowerAdmin() {
             <section className="wa-section">
               <div className="wa-page-heading">
                 <div>
-                  <span className="wa-eyebrow">ENERGY & ESCROW LEDGER</span>
                   <h1>Active Charging Sessions.</h1>
                   <p>Real-time Ghana Cedi pre-authorization holds, kWh metering, and idle fee enforcement.</p>
                 </div>
@@ -1414,7 +1404,6 @@ export function WilpowerAdmin() {
 
               <div className="wa-session-hero">
                 <div>
-                  <span className="wa-eyebrow">SESSION TELEMETRY</span>
                   <h3>{overview?.sessions.active ? '1 session active on network' : 'No active vehicle sessions'}</h3>
                   <p>
                     Pre-authorization holds of GH₵ 25.00 are locked before RemoteStartTransaction and reconciled immediately when StopTransaction is received.
@@ -1433,7 +1422,6 @@ export function WilpowerAdmin() {
             <section className="wa-section">
               <div className="wa-page-heading">
                 <div>
-                  <span className="wa-eyebrow">CITRINEOS / OCPP 1.6J BRIDGE</span>
                   <h1>System Diagnostics & CSMS Console.</h1>
                   <p>Inspect incoming and outgoing OCPP 1.6 Edition 2 JSON-RPC frames and dispatch remote commands.</p>
                 </div>
@@ -1441,10 +1429,8 @@ export function WilpowerAdmin() {
 
               <div className="wa-diagnostics-grid">
                 <div className="wa-panel wa-health-card">
-                  <span className="wa-eyebrow">CSMS BACKBONE & REMOTE COMMANDS</span>
                   <h3>CitrineOS OCPP 1.6J Bridge</h3>
                   <div className="wa-health-status">
-                    <span className="wa-live-dot" />
                     <strong>{overview?.network.citrineOsBridge || 'CONNECTED'}</strong>
                   </div>
                   <div className="wa-detail-line">
@@ -1507,7 +1493,6 @@ export function WilpowerAdmin() {
                 <div className="wa-panel wa-log-card">
                   <div className="wa-panel-heading">
                     <div>
-                      <span className="wa-eyebrow">PACKET AUDIT TRAIL</span>
                       <h3>OCPP 1.6J Event Stream</h3>
                     </div>
                     <Terminal size={17} />
@@ -1533,7 +1518,6 @@ export function WilpowerAdmin() {
             <section className="wa-section">
               <div className="wa-page-heading">
                 <div>
-                  <span className="wa-eyebrow">OPERATOR CREDENTIAL SECURITY</span>
                   <h1>Admin Access & Password.</h1>
                   <p>Rotate the operations portal password. Changes are hashed with scrypt and persisted on the server.</p>
                 </div>
@@ -1541,7 +1525,6 @@ export function WilpowerAdmin() {
 
               <div className="wa-diagnostics-grid">
                 <div className="wa-panel wa-health-card">
-                  <span className="wa-eyebrow">ACTIVE OPERATOR</span>
                   <h3>{admin.displayName}</h3>
                   <div className="wa-detail-line">
                     <span>Email</span>
@@ -1560,7 +1543,6 @@ export function WilpowerAdmin() {
                 <div className="wa-panel wa-log-card">
                   <div className="wa-panel-heading">
                     <div>
-                      <span className="wa-eyebrow">PASSWORD ROTATION</span>
                       <h3>Change Operator Password</h3>
                     </div>
                     <KeyRound size={17} />

@@ -365,7 +365,23 @@ export interface RealHardwareTelemetry {
   }>;
 }
 
+export interface ChargerTransactionEvent {
+  type: 'START' | 'STOP' | 'METER';
+  chargeBoxId: string;
+  connectorId?: number;
+  transactionId?: number;
+  idTag?: string;
+  /** Meter register in Wh as reported by the charger. */
+  meterWh: number;
+  /** Timestamp the charger attached to the message, if any. */
+  timestamp?: string;
+  reason?: string;
+  /** True when the charger is replaying a transaction it queued while it was offline. */
+  replay: boolean;
+}
+
 export interface Ocpp16EngineContext {
+  onChargerTransactionEvent?: (event: ChargerTransactionEvent) => void;
   getStations: () => ChargingStation[];
   getActiveSession: (chargeBoxId?: string, connectorId?: number, transactionId?: number) => ActiveTelemetrySession | null;
   getAllActiveSessions?: () => ActiveTelemetrySession[];
@@ -437,6 +453,14 @@ export class Ocpp16Engine {
     },
   ];
   private nextTransactionId = 98420;
+  /** Which outlet each transaction belongs to, so Stop/Meter frames never cross over between guns. */
+  private txMeta = new Map<number, { connectorId: number; meterStartWh: number; replay: boolean }>();
+
+  public seedTransactionCounter(highestSeen: number): void {
+    if (Number.isFinite(highestSeen) && highestSeen > this.nextTransactionId) {
+      this.nextTransactionId = highestSeen;
+    }
+  }
   private nextReservationId = 501;
   private diagnosticsStatus: 'Idle' | 'Uploaded' | 'UploadFailed' | 'Uploading' = 'Idle';
   private firmwareStatus:
@@ -904,6 +928,35 @@ export class Ocpp16Engine {
         const meterStartWh = Number(payload.meterStart || 0);
         const transactionId = this.allocateTransactionId();
 
+        // A charger replays transactions it queued while offline. Those are history: record the
+        // charger's readings but never open a live session, reserve funds or change outlet state.
+        const startTsMs = payload.timestamp ? Date.parse(String(payload.timestamp)) : NaN;
+        const startAgeMs = Number.isFinite(startTsMs) ? Date.now() - startTsMs : 0;
+        const appSessionWaiting = this.ctx.getActiveSession(chargeBoxId, connectorId);
+        const isReplayStart =
+          isRealHardware &&
+          !appSessionWaiting &&
+          startAgeMs > 15 * 60 * 1000 &&
+          startAgeMs < 400 * 24 * 60 * 60 * 1000;
+        if (isReplayStart) {
+          this.txMeta.set(transactionId, { connectorId, meterStartWh, replay: true });
+          this.ctx.onChargerTransactionEvent?.({
+            type: 'START',
+            chargeBoxId,
+            connectorId,
+            transactionId,
+            idTag,
+            meterWh: meterStartWh,
+            timestamp: payload.timestamp,
+            replay: true,
+          });
+          responsePayload = {
+            transactionId,
+            idTagInfo: { status: 'Accepted', parentIdTag: 'WILPOWER-GH' },
+          };
+          break;
+        }
+
         if (station) {
           const conn =
             station.connectors.find((c) => c.connectorId === connectorId || c.id === connectorId) ||
@@ -935,6 +988,7 @@ export class Ocpp16Engine {
           }
         }
 
+        this.txMeta.set(transactionId, { connectorId, meterStartWh, replay: false });
         if (isRealHardware) {
           rhw.lastStartTransaction = {
             receivedAt: nowIso,
@@ -943,6 +997,16 @@ export class Ocpp16Engine {
             idTag,
             meterStartWh,
           };
+          this.ctx.onChargerTransactionEvent?.({
+            type: 'START',
+            chargeBoxId,
+            connectorId,
+            transactionId,
+            idTag,
+            meterWh: meterStartWh,
+            timestamp: payload.timestamp,
+            replay: false,
+          });
         }
 
         responsePayload = {
@@ -981,6 +1045,16 @@ export class Ocpp16Engine {
 
               if (measurand === 'Energy.Active.Import.Register' && isOutletSample) {
                 const valWh = unit.toLowerCase() === 'kwh' ? val * 1000 : val;
+                if (isRealHardware && mvTransactionId !== undefined) {
+                  this.ctx.onChargerTransactionEvent?.({
+                    type: 'METER',
+                    chargeBoxId,
+                    connectorId: mvConnectorId,
+                    transactionId: mvTransactionId,
+                    meterWh: valWh,
+                    replay: false,
+                  });
+                }
                 if (active) {
                   // Anchor lifetime register if meterStartWh wasn't initialized from StartTransaction yet
                   if ((active.meterStartWh === undefined || active.meterStartWh === 0) && valWh > 5000 && active.elapsedSeconds < 25) {
@@ -1062,12 +1136,32 @@ export class Ocpp16Engine {
         const reason = (payload.reason || 'Local') as OcppStopReason;
         const meterStopWh = payload.meterStop !== undefined ? Number(payload.meterStop) : undefined;
         const txId = payload.transactionId !== undefined ? Number(payload.transactionId) : undefined;
-        if (this.ctx.onRemoteStopSession) {
-          this.ctx.onRemoteStopSession({ chargeBoxId, transactionId: txId, reason, meterStopWh });
+        const stopMeta = txId !== undefined ? this.txMeta.get(txId) : undefined;
+        const isReplayStop = Boolean(stopMeta?.replay);
+        if (!isReplayStop && this.ctx.onRemoteStopSession) {
+          this.ctx.onRemoteStopSession({
+            chargeBoxId,
+            connectorId: stopMeta?.connectorId,
+            transactionId: txId,
+            reason,
+            meterStopWh,
+          });
+        }
+        if (isRealHardware && txId !== undefined && meterStopWh !== undefined) {
+          this.ctx.onChargerTransactionEvent?.({
+            type: 'STOP',
+            chargeBoxId,
+            connectorId: stopMeta?.connectorId,
+            transactionId: txId,
+            meterWh: meterStopWh,
+            timestamp: payload.timestamp,
+            reason: String(reason || 'Local'),
+            replay: isReplayStop,
+          });
         }
         if (isRealHardware) {
           const meterStop = meterStopWh ?? 0;
-          const startWh = rhw.lastStartTransaction?.meterStartWh ?? 0;
+          const startWh = stopMeta?.meterStartWh ?? rhw.lastStartTransaction?.meterStartWh ?? 0;
           const energyKwh = Math.max(0, (meterStop - startWh) / 1000);
           const rate = station?.connectors?.[0]?.tariffPerKwh ?? 5.0;
           rhw.lastStopTransaction = {

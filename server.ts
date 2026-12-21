@@ -33,10 +33,23 @@ import {
 import { initiateMomoPayment, confirmMomoPayment, handleMomoWebhook } from './server/momo';
 import {
   initChargingLedgerStore,
+  attachChargerReading,
   recordCompletedChargingSession,
   buildChargingRevenueDashboard,
   type RevenuePeriod,
 } from './server/chargingLedger';
+import {
+  anchorChargerStartMeter,
+  buildOutletMeterSummary,
+  getHighestRecordedTransactionId,
+  importHistoricalChargerRecords,
+  initChargerLedgerStore,
+  listChargerTransactions,
+  listImportBatches,
+  recordChargerStart,
+  recordChargerStop,
+  rollbackImportBatch,
+} from './server/chargerLedger';
 import {
   initSupportStore,
   createSupportTicket,
@@ -401,9 +414,27 @@ function findActiveSession(opts: {
   transactionId?: number;
   phoneNumber?: string;
   sessionId?: string;
+  /** Charger-originated lookups must never fall back to a different outlet or station. */
+  strict?: boolean;
 } = {}): ActiveTelemetrySession | null {
   const all = Array.from(ACTIVE_SESSIONS.values());
   if (all.length === 0) return null;
+  if (opts.strict) {
+    const boxId = opts.chargeBoxId || opts.stationId;
+    if (opts.transactionId !== undefined) {
+      const byTx = all.find(
+        (ses) =>
+          ses.transactionId === opts.transactionId &&
+          (!boxId || ses.stationId === boxId || ses.chargeBoxId === boxId) &&
+          (opts.connectorId === undefined || ses.connectorId === opts.connectorId)
+      );
+      if (byTx) return byTx;
+    }
+    if (boxId && opts.connectorId !== undefined) {
+      return ACTIVE_SESSIONS.get(sessionMapKey(boxId, opts.connectorId)) || null;
+    }
+    return null;
+  }
   if (opts.sessionId) {
     const byId = all.find((ses) => ses.sessionId === opts.sessionId);
     if (byId) return byId;
@@ -648,7 +679,50 @@ let SIMULATION_SPEED = 1;
 const ocpp16Engine = new Ocpp16Engine({
   getStations: () => STATIONS,
   getActiveSession: (chargeBoxId, connectorId, transactionId) =>
-    findActiveSession({ chargeBoxId, connectorId, transactionId }),
+    findActiveSession({ chargeBoxId, connectorId, transactionId, strict: true }),
+  onChargerTransactionEvent: (ev) => {
+    const stationId = ev.chargeBoxId;
+    try {
+      if (ev.type === 'START' && ev.transactionId !== undefined) {
+        recordChargerStart({
+          stationId,
+          connectorId: ev.connectorId ?? 1,
+          transactionId: ev.transactionId,
+          idTag: ev.idTag,
+          meterStartWh: ev.meterWh,
+          startedAt: ev.timestamp,
+          replay: ev.replay,
+        });
+      } else if (ev.type === 'METER') {
+        anchorChargerStartMeter({
+          stationId,
+          connectorId: ev.connectorId,
+          transactionId: ev.transactionId,
+          lifetimeWh: ev.meterWh,
+        });
+      } else if (ev.type === 'STOP' && ev.transactionId !== undefined) {
+        const closed = recordChargerStop({
+          stationId,
+          connectorId: ev.connectorId,
+          transactionId: ev.transactionId,
+          meterStopWh: ev.meterWh,
+          stoppedAt: ev.timestamp,
+          reason: ev.reason,
+        });
+        if (closed && !ev.replay && closed.meterStopWh !== undefined) {
+          attachChargerReading({
+            stationId,
+            connectorId: closed.connectorId,
+            transactionId: ev.transactionId,
+            meterStartWh: closed.meterStartWh,
+            meterStopWh: closed.meterStopWh,
+          });
+        }
+      }
+    } catch (err: any) {
+      console.warn('[Charger Ledger] event capture warning:', err?.message || err);
+    }
+  },
   getAllActiveSessions: () => Array.from(ACTIVE_SESSIONS.values()),
   setActiveSession: (session) => {
     if (session) {
@@ -756,7 +830,7 @@ const ocpp16Engine = new Ocpp16Engine({
     return created;
   },
   onRemoteStopSession: ({ chargeBoxId, connectorId, transactionId, reason, meterStopWh }) => {
-    const target = findActiveSession({ chargeBoxId, connectorId, transactionId });
+    const target = findActiveSession({ chargeBoxId, connectorId, transactionId, strict: true });
     if (!target) {
       return { session: null, totalCostGhs: 0 };
     }
@@ -1021,7 +1095,73 @@ app.get('/api/admin/revenue', requireAdmin, (req, res) => {
     period,
     connectedIds
   );
-  res.json(payload);
+  res.json({
+    ...payload,
+    charger: {
+      outlets: buildOutletMeterSummary(),
+      recent: listChargerTransactions(120),
+      batches: listImportBatches(),
+    },
+  });
+});
+
+// Historical import: display-only records from an authorized source. Never touches wallets or SMS.
+app.post('/api/admin/charger-ledger/import', requireAdmin, (req, res) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : null;
+  const stationId = typeof req.body?.stationId === 'string' ? req.body.stationId.trim() : '';
+  const meterUnit = req.body?.meterUnit === 'Wh' ? 'Wh' : req.body?.meterUnit === 'kWh' ? 'kWh' : null;
+  const originalSource = typeof req.body?.originalSource === 'string' ? req.body.originalSource.trim().slice(0, 120) : '';
+  if (!rows || rows.length === 0 || rows.length > 5000) {
+    res.status(400).json({ error: 'Provide between 1 and 5000 rows.' });
+    return;
+  }
+  if (!STATIONS.some((st) => st.stationId === stationId)) {
+    res.status(400).json({ error: 'Choose a valid station.' });
+    return;
+  }
+  if (!meterUnit) {
+    res.status(400).json({ error: 'State whether the meter columns are in kWh or Wh.' });
+    return;
+  }
+  if (!originalSource) {
+    res.status(400).json({ error: 'Say where these records came from.' });
+    return;
+  }
+  const result = importHistoricalChargerRecords({
+    rows,
+    stationId,
+    meterUnit,
+    originalSource,
+    label: typeof req.body?.label === 'string' ? req.body.label : undefined,
+    dryRun: req.body?.dryRun !== false,
+  });
+  res.json(result);
+});
+
+app.post('/api/admin/charger-ledger/rollback', requireAdmin, (req, res) => {
+  const batchId = typeof req.body?.batchId === 'string' ? req.body.batchId.trim() : '';
+  const result = batchId ? rollbackImportBatch(batchId) : null;
+  if (!result) {
+    res.status(404).json({ error: 'Import batch not found or already rolled back.' });
+    return;
+  }
+  res.json({ success: true, ...result });
+});
+
+// Read-only: asks the charger which settings and features its firmware reports. Changes nothing.
+app.post('/api/admin/charger-ledger/probe', requireAdmin, async (req, res) => {
+  const stationId = typeof req.body?.stationId === 'string' ? req.body.stationId.trim() : 'CL-KSI-001';
+  const connected = ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === stationId);
+  if (!connected) {
+    res.status(409).json({ error: 'This charger is not connected right now.' });
+    return;
+  }
+  try {
+    const result = await ocpp16Engine.dispatchCentralSystemCommand(stationId, 'GetConfiguration', {});
+    res.json({ success: true, response: result.responsePayload });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Charger did not answer.' });
+  }
 });
 
 app.post('/api/admin/sessions/force-stop', requireAdmin, async (req, res) => {
@@ -2637,6 +2777,8 @@ app.put('/api/user/profile', (req, res) => {
 async function startServer() {
   await initUserStore();
   await initChargingLedgerStore(getAllUsers());
+  await initChargerLedgerStore();
+  ocpp16Engine.seedTransactionCounter(getHighestRecordedTransactionId());
   await initSupportStore();
   const httpServer = http.createServer(app);
 

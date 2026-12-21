@@ -1,17 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Activity,
-  BatteryCharging,
-  Building2,
-  Coins,
-  Download,
-  Plug,
-  RefreshCw,
-  Search,
-  Square,
-  TrendingUp,
-  Wallet,
-} from 'lucide-react';
+import AdminChargerRecords, { ChargerTxRow, ImportBatchRow, OutletEnergyRow, OutletMeterRow } from './AdminChargerRecords';
+import { BatteryCharging, Coins, Download, Plug, RefreshCw, Search, Square } from 'lucide-react';
 
 type RevenuePeriod = 'today' | '7d' | '30d' | 'all';
 type TrailFilter = 'ALL' | 'DEPOSIT' | 'CHARGING_PAID' | 'ESCROW_HOLD' | 'REFUND_RETURNED';
@@ -19,6 +8,7 @@ type TrailFilter = 'ALL' | 'DEPOSIT' | 'CHARGING_PAID' | 'ESCROW_HOLD' | 'REFUND
 interface WindowSummary {
   revenueGhs: number;
   kwhDelivered: number;
+  billedKwh?: number;
   sessions: number;
   avgRevenueGhs: number;
   avgKwh: number;
@@ -45,6 +35,7 @@ interface ChargingRevenueRecord {
   stopReason: string;
   startedAt: string;
   endedAt: string;
+  chargerKwh?: number;
 }
 
 interface ActiveEscrowSession {
@@ -133,6 +124,12 @@ interface RevenuePayload {
     lastChargedAt?: string;
   }>;
   records: ChargingRevenueRecord[];
+  byOutlet?: OutletEnergyRow[];
+  charger?: {
+    outlets: OutletMeterRow[];
+    recent: ChargerTxRow[];
+    batches: ImportBatchRow[];
+  };
 }
 
 function formatGhs(amount: number): string {
@@ -230,7 +227,8 @@ export const AdminRevenueView: React.FC = () => {
       'Source',
       'Station',
       'Outlet',
-      'Energy (kWh)',
+      'Energy dispensed (kWh)',
+      'Energy billed (kWh)',
       'Rate (GHS/kWh)',
       'Paid for Charging (GHS)',
       'Reserved (GHS)',
@@ -244,6 +242,7 @@ export const AdminRevenueView: React.FC = () => {
       r.source,
       `"${(r.stationName || '').replace(/"/g, '""')}"`,
       r.connectorLabel,
+      (typeof r.chargerKwh === 'number' ? r.chargerKwh : r.kwhDelivered).toFixed(3),
       r.kwhDelivered.toFixed(3),
       r.tariffPerKwh.toFixed(2),
       r.amountGhs.toFixed(2),
@@ -276,9 +275,9 @@ export const AdminRevenueView: React.FC = () => {
     <section className="wa-section">
       <div className="wa-page-heading">
         <div>
-          <h1>Charging Revenue &amp; Money Flow</h1>
+          <h1>Revenue and energy</h1>
           <p>
-            See how much drivers paid for charging, how much sits in wallets, and where every Ghana Cedi went.
+            What drivers paid, what is sitting in wallets, and how much energy each outlet gave out.
           </p>
         </div>
 
@@ -327,8 +326,7 @@ export const AdminRevenueView: React.FC = () => {
       <div className="wa-metric-grid">
         <article className="wa-metric">
           <div>
-            <span>PAID FOR CHARGING</span>
-            <TrendingUp size={17} />
+            <span>Paid for charging</span>
           </div>
           <strong className="wa-accent-text">{formatGhs(summary?.revenueGhs ?? 0)}</strong>
           <small>
@@ -338,8 +336,7 @@ export const AdminRevenueView: React.FC = () => {
 
         <article className="wa-metric wa-metric-blue">
           <div>
-            <span>WALLET DEPOSITS</span>
-            <Coins size={17} />
+            <span>Wallet deposits</span>
           </div>
           <strong>
             {formatGhs(
@@ -348,27 +345,27 @@ export const AdminRevenueView: React.FC = () => {
                 : recon?.periodWalletDepositsGhs ?? 0
             )}
           </strong>
-          <small>All-time loaded: {formatGhs(recon?.totalWalletDepositsGhs ?? 0)}</small>
+          <small>All time: {formatGhs(recon?.totalWalletDepositsGhs ?? 0)}</small>
         </article>
 
         <article className="wa-metric wa-metric-amber">
           <div>
-            <span>UNSPENT IN WALLETS</span>
-            <Wallet size={17} />
+            <span>Left in wallets</span>
           </div>
           <strong>{formatGhs(recon?.unspentCustomerBalancesGhs ?? 0)}</strong>
           <small>
-            Available: {formatGhs(recon?.customerAvailableGhs ?? 0)} | Held now: {formatGhs(recon?.customerHeldEscrowGhs ?? 0)}
+            Available {formatGhs(recon?.customerAvailableGhs ?? 0)}, held now {formatGhs(recon?.customerHeldEscrowGhs ?? 0)}
           </small>
         </article>
 
         <article className="wa-metric wa-metric-purple">
           <div>
-            <span>ENERGY SOLD</span>
-            <BatteryCharging size={17} />
+            <span>Energy dispensed</span>
           </div>
           <strong>{(summary?.kwhDelivered ?? 0).toFixed(2)} kWh</strong>
-          <small>Avg {formatGhs(summary?.avgRevenueGhs ?? 0)} per session</small>
+          <small>
+            Billed {(summary?.billedKwh ?? summary?.kwhDelivered ?? 0).toFixed(2)} kWh, average {formatGhs(summary?.avgRevenueGhs ?? 0)} a session
+          </small>
         </article>
       </div>
 
@@ -387,7 +384,7 @@ export const AdminRevenueView: React.FC = () => {
               <span>Driver &amp; Station</span>
               <span>Connection</span>
               <span>Energy &amp; Cost</span>
-              <span>Reserved Hold</span>
+              <span>Reserved</span>
               <span>Action</span>
             </div>
             {data.activeEscrowSessions.map((ses) => (
@@ -413,7 +410,7 @@ export const AdminRevenueView: React.FC = () => {
                 </span>
                 <span>
                   <strong>{formatGhs(ses.preauthHoldAmount)}</strong>
-                  <small>Max cap</small>
+                  <small>Reserved</small>
                 </span>
                 <span>
                   <button
@@ -433,42 +430,54 @@ export const AdminRevenueView: React.FC = () => {
         </div>
       )}
 
+      <AdminChargerRecords
+        byOutlet={data?.byOutlet || []}
+        outlets={data?.charger?.outlets || []}
+        recent={data?.charger?.recent || []}
+        batches={data?.charger?.batches || []}
+        stations={[
+          { stationId: 'CL-KSI-001', name: 'Wilpower Station 1' },
+          { stationId: 'CL-KSI-002', name: 'Wilpower Station 2' },
+        ]}
+        onChanged={() => void fetchRevenue(period)}
+      />
+
       {/* Where All the Money Goes (Reconciliation Summary) */}
       <div className="wa-panel wa-recon-panel" style={{ marginTop: 18 }}>
         <div className="wa-panel-heading">
-          <h3>Where Every Ghana Cedi Went</h3>
-          <span className="wa-recon-pct">{utilizationPct}% of deposits spent on charging</span>
+          <h3>Where the money is</h3>
+          <small style={{ color: '#93a796' }}>{utilizationPct}% of deposits spent</small>
         </div>
 
         <div className="wa-recon-formula">
           <div className="wa-recon-box">
-            <small>Total Loaded</small>
+            <small>Loaded by drivers</small>
             <strong>{formatGhs(recon?.totalWalletDepositsGhs ?? 0)}</strong>
-            <span>Customer deposits</span>
+            <span>All deposits</span>
           </div>
           <span className="wa-recon-op">=</span>
           <div className="wa-recon-box is-earned">
-            <small>Paid for Charging</small>
+            <small>Paid for charging</small>
             <strong>{formatGhs(recon?.totalChargingRevenueGhs ?? 0)}</strong>
-            <span>Earned charging revenue</span>
+            <span>Charging revenue</span>
           </div>
           <span className="wa-recon-op">+</span>
           <div className="wa-recon-box">
-            <small>Still in Driver Wallets</small>
+            <small>Left in wallets</small>
             <strong>{formatGhs(recon?.unspentCustomerBalancesGhs ?? 0)}</strong>
-            <span>Available + active holds</span>
+            <span>Available plus held</span>
           </div>
         </div>
 
         <div className="wa-recon-sources">
           <span>
-            <Plug size={13} /> App Charging: <strong>{formatGhs(data?.bySource.APP_WALLET.revenueGhs ?? 0)}</strong>
+            From the app: <strong>{formatGhs(data?.bySource.APP_WALLET.revenueGhs ?? 0)}</strong>
           </span>
           <span>
-            <Activity size={13} /> Direct Charger / Card: <strong>{formatGhs(data?.bySource.HARDWARE_LOCAL.revenueGhs ?? 0)}</strong>
+            At the charger: <strong>{formatGhs(data?.bySource.HARDWARE_LOCAL.revenueGhs ?? 0)}</strong>
           </span>
           <span>
-            <Wallet size={13} /> Unused Holds Returned: <strong>{formatGhs(recon?.totalRefundedToWalletsGhs ?? 0)}</strong>
+            Returned to wallets: <strong>{formatGhs(recon?.totalRefundedToWalletsGhs ?? 0)}</strong>
           </span>
         </div>
       </div>
@@ -477,9 +486,9 @@ export const AdminRevenueView: React.FC = () => {
       <div className="wa-rev-charts-grid" style={{ marginTop: 18 }}>
         <div className="wa-panel">
           <div className="wa-panel-heading">
-            <h3>Daily Charging Revenue (14 Days)</h3>
+            <h3>Daily revenue, last 14 days</h3>
             <small style={{ color: '#93a796' }}>
-              7d: {formatGhs(data?.windows.last7Days.revenueGhs ?? 0)} | 30d: {formatGhs(data?.windows.last30Days.revenueGhs ?? 0)}
+              7 days {formatGhs(data?.windows.last7Days.revenueGhs ?? 0)}, 30 days {formatGhs(data?.windows.last30Days.revenueGhs ?? 0)}
             </small>
           </div>
 
@@ -510,8 +519,7 @@ export const AdminRevenueView: React.FC = () => {
 
         <div className="wa-panel">
           <div className="wa-panel-heading">
-            <h3>Revenue by Station</h3>
-            <Building2 size={17} />
+            <h3>Revenue by station</h3>
           </div>
 
           {!data?.byStation?.length ? (
@@ -529,7 +537,7 @@ export const AdminRevenueView: React.FC = () => {
                       <div>
                         <strong>{st.stationName}</strong>
                         <small>
-                          {st.sessions} {st.sessions === 1 ? 'session' : 'sessions'} | {st.kwhDelivered.toFixed(2)} kWh
+                          {st.sessions} {st.sessions === 1 ? 'session' : 'sessions'}, {st.kwhDelivered.toFixed(2)} kWh
                         </small>
                       </div>
                       <strong className="wa-accent-text">{formatGhs(st.revenueGhs)}</strong>
@@ -548,13 +556,13 @@ export const AdminRevenueView: React.FC = () => {
       {/* Complete Money Flow Audit Trail */}
       <div className="wa-panel" style={{ marginTop: 18 }}>
         <div className="wa-panel-heading">
-          <h3>Money Movement Trail</h3>
+          <h3>Money movement</h3>
           <div className="wa-history-tabs" style={{ marginBottom: 0 }}>
             {(
               [
                 { id: 'ALL', label: 'All' },
                 { id: 'DEPOSIT', label: 'Deposits' },
-                { id: 'CHARGING_PAID', label: 'Paid for Charging' },
+                { id: 'CHARGING_PAID', label: 'Paid for charging' },
                 { id: 'ESCROW_HOLD', label: 'Holds' },
                 { id: 'REFUND_RETURNED', label: 'Refunds' },
               ] as Array<{ id: TrailFilter; label: string }>
@@ -580,7 +588,7 @@ export const AdminRevenueView: React.FC = () => {
           <div className="wa-history-table">
             <div className="wa-history-row wa-history-head">
               <span>Driver</span>
-              <span>Where It Passed</span>
+              <span>Route</span>
               <span>Details</span>
               <span>Amount</span>
               <span>Date</span>
@@ -616,7 +624,7 @@ export const AdminRevenueView: React.FC = () => {
       {/* Per-Driver Charging Spend vs Wallet Deposits */}
       <div className="wa-panel" style={{ marginTop: 18 }}>
         <div className="wa-panel-heading">
-          <h3>Driver Spending Summary</h3>
+          <h3>Drivers</h3>
           <small style={{ color: '#93a796' }}>{data?.byDriver?.length || 0} accounts</small>
         </div>
 
@@ -629,16 +637,16 @@ export const AdminRevenueView: React.FC = () => {
           <div className="wa-history-table">
             <div className="wa-history-row wa-history-head">
               <span>Driver</span>
-              <span>Paid for Charging</span>
-              <span>Energy Charged</span>
-              <span>Wallet Deposits</span>
-              <span>Wallet Balance</span>
+              <span>Paid for charging</span>
+              <span>Energy</span>
+              <span>Deposits</span>
+              <span>Balance</span>
             </div>
             {data.byDriver.map((d) => (
               <div key={d.driverKey} className="wa-history-row">
                 <span>
                   <strong>{d.driverName}</strong>
-                  <small>{d.driverPhone} | {d.sessions} {d.sessions === 1 ? 'charge' : 'charges'}</small>
+                  <small>{d.driverPhone}, {d.sessions} {d.sessions === 1 ? 'charge' : 'charges'}</small>
                 </span>
                 <span className="is-lime">
                   <strong>{formatGhs(d.chargingRevenueGhs)}</strong>
@@ -661,13 +669,13 @@ export const AdminRevenueView: React.FC = () => {
       {/* Searchable Completed Charging Sales */}
       <div className="wa-panel" style={{ marginTop: 18 }}>
         <div className="wa-panel-heading">
-          <h3>Completed Charging Sales ({filteredRecords.length})</h3>
+          <h3>Completed charges ({filteredRecords.length})</h3>
           <div className="wa-search-box" style={{ minWidth: 220, maxWidth: 300 }}>
             <Search size={14} />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search driver, station, ref..."
+              placeholder="Search driver, station or reference"
             />
           </div>
         </div>
@@ -681,9 +689,9 @@ export const AdminRevenueView: React.FC = () => {
           <div className="wa-history-table">
             <div className="wa-history-row wa-history-head">
               <span>Driver</span>
-              <span>Station &amp; Outlet</span>
-              <span>Energy &amp; Rate</span>
-              <span>Paid for Charging</span>
+              <span>Station and outlet</span>
+              <span>Energy and rate</span>
+              <span>Paid</span>
               <span>Completed</span>
             </div>
             {filteredRecords.map((r) => (
@@ -691,21 +699,26 @@ export const AdminRevenueView: React.FC = () => {
                 <span>
                   <strong>{r.driverName}</strong>
                   <small>
-                    {r.driverPhone || r.idTag || 'Direct'} |{' '}
+                    {r.driverPhone || r.idTag || 'Direct'},{' '}
                     {r.source === 'APP_WALLET'
-                      ? 'App Wallet'
+                      ? 'App'
                       : r.source === 'HARDWARE_LOCAL'
-                      ? 'Direct Charger'
+                      ? 'At the charger'
                       : 'Fleet'}
                   </small>
                 </span>
                 <span>
                   <strong>{r.stationName}</strong>
-                  <small>{r.connectorLabel} | {r.reference}</small>
+                  <small>{r.connectorLabel}, {r.reference}</small>
                 </span>
                 <span>
-                  <strong>{r.kwhDelivered.toFixed(2)} kWh</strong>
-                  <small>GH₵ {r.tariffPerKwh.toFixed(2)}/kWh</small>
+                  <strong>{(typeof r.chargerKwh === 'number' ? r.chargerKwh : r.kwhDelivered).toFixed(2)} kWh</strong>
+                  <small>
+                    GH₵ {r.tariffPerKwh.toFixed(2)}/kWh
+                    {typeof r.chargerKwh === 'number' && Math.abs(r.chargerKwh - r.kwhDelivered) >= 0.01
+                      ? `, billed ${r.kwhDelivered.toFixed(2)}`
+                      : ''}
+                  </small>
                 </span>
                 <span className="is-lime">
                   <strong>{formatGhs(r.amountGhs)}</strong>

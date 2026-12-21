@@ -1,5 +1,5 @@
-// Wilpower cache v20 - Reliable charger sessions, Money Flow audit trail, Wilpower Station 1 & 2, anti-AI polish.
-const CACHE_NAME = 'wilpower-pwa-v20';
+// Wilpower cache v21 - per-outlet energy, charger meter ledger, quieter admin.
+const CACHE_NAME = 'wilpower-pwa-v21';
 
 const STATIC_ASSETS = [
   '/',

@@ -30,6 +30,10 @@ export interface ChargingRevenueRecord {
   stopReason: string;
   startedAt: string;
   endedAt: string;
+  /** Energy the charger's own meter reported for this session (authoritative when present). */
+  chargerKwh?: number;
+  chargerMeterStartWh?: number;
+  chargerMeterStopWh?: number;
 }
 
 const DATA_DIR = process.env.VERCEL
@@ -159,6 +163,14 @@ function persistRecordToCloud(rec: ChargingRevenueRecord): void {
 
 loadFromDisk();
 
+/** Shared database handles so the charger-reported ledger lives in the same database. */
+export function getLedgerSqlPools(): { mysql: mysql.Pool | null; pg: Pool | null } {
+  return {
+    mysql: mysqlReady ? mysqlPool : null,
+    pg: pgReady ? pgPool : null,
+  };
+}
+
 export async function initChargingLedgerStore(existingUsers: UserProfile[] = []): Promise<void> {
   const mPool = ensureMysqlPool();
   if (mPool) {
@@ -245,8 +257,8 @@ export async function initChargingLedgerStore(existingUsers: UserProfile[] = [])
           reference: tx.reference || tx.id,
           stationId: tx.stationName?.includes('Station 2') ? 'CL-KSI-002' : 'CL-KSI-001',
           stationName: tx.stationName?.includes('Station 2') ? 'Wilpower Station 2' : 'Wilpower Station 1',
-          connectorId: 1,
-          connectorLabel: 'Outlet A',
+          connectorId: 0,
+          connectorLabel: 'Not recorded',
           source: 'APP_WALLET',
           driverName: u.displayName || u.phoneNumber,
           driverPhone: u.phoneNumber,
@@ -332,6 +344,41 @@ export function recordCompletedChargingSession(params: {
   return rec;
 }
 
+/** Energy for a session: the charger meter reading when we have it, otherwise what was billed. */
+export function energyOf(r: ChargingRevenueRecord): number {
+  return typeof r.chargerKwh === 'number' ? r.chargerKwh : r.kwhDelivered;
+}
+
+/**
+ * Attach the charger's own meter reading to the matching settled session. Used when the
+ * app settled first and the charger's final StopTransaction arrives afterwards.
+ * Never changes what the driver was billed.
+ */
+export function attachChargerReading(p: {
+  stationId: string;
+  connectorId?: number;
+  transactionId: number;
+  meterStartWh: number;
+  meterStopWh: number;
+}): boolean {
+  if (!(p.meterStopWh >= p.meterStartWh)) return false;
+  const cutoff = Date.now() - 6 * 60 * 60 * 1000;
+  let match: ChargingRevenueRecord | undefined;
+  for (const r of CHARGING_RECORDS.values()) {
+    if (r.stationId !== p.stationId || r.transactionId !== p.transactionId) continue;
+    if (p.connectorId !== undefined && r.connectorId !== p.connectorId) continue;
+    if (new Date(r.endedAt).getTime() < cutoff) continue;
+    if (!match || new Date(r.endedAt) > new Date(match.endedAt)) match = r;
+  }
+  if (!match) return false;
+  match.chargerMeterStartWh = Math.round(p.meterStartWh);
+  match.chargerMeterStopWh = Math.round(p.meterStopWh);
+  match.chargerKwh = Number(((p.meterStopWh - p.meterStartWh) / 1000).toFixed(3));
+  saveToDisk();
+  persistRecordToCloud(match);
+  return true;
+}
+
 export function getAllChargingRecords(): ChargingRevenueRecord[] {
   return Array.from(CHARGING_RECORDS.values()).sort(
     (a, b) => new Date(b.endedAt).getTime() - new Date(a.endedAt).getTime()
@@ -390,8 +437,8 @@ export function buildChargingRevenueDashboard(
         reference: tx.reference || tx.id,
         stationId: tx.stationName?.includes('Station 2') ? 'CL-KSI-002' : 'CL-KSI-001',
         stationName: tx.stationName?.includes('Station 2') ? 'Wilpower Station 2' : 'Wilpower Station 1',
-        connectorId: 1,
-        connectorLabel: 'Outlet A',
+        connectorId: 0,
+        connectorLabel: 'Not recorded',
         source: 'APP_WALLET',
         driverName: u.displayName || u.phoneNumber,
         driverPhone: u.phoneNumber,
@@ -416,11 +463,13 @@ export function buildChargingRevenueDashboard(
 
   const summarize = (list: ChargingRevenueRecord[]) => {
     const revenueGhs = Number(list.reduce((s, r) => s + r.amountGhs, 0).toFixed(2));
-    const kwhDelivered = Number(list.reduce((s, r) => s + r.kwhDelivered, 0).toFixed(2));
+    const kwhDelivered = Number(list.reduce((s, r) => s + energyOf(r), 0).toFixed(2));
+    const billedKwh = Number(list.reduce((s, r) => s + r.kwhDelivered, 0).toFixed(2));
     const sessions = list.length;
     return {
       revenueGhs,
       kwhDelivered,
+      billedKwh,
       sessions,
       avgRevenueGhs: sessions > 0 ? Number((revenueGhs / sessions).toFixed(2)) : 0,
       avgKwh: sessions > 0 ? Number((kwhDelivered / sessions).toFixed(2)) : 0,
@@ -481,10 +530,47 @@ export function buildChargingRevenueDashboard(
       sessions: 0,
     };
     cur.revenueGhs = Number((cur.revenueGhs + r.amountGhs).toFixed(2));
-    cur.kwhDelivered = Number((cur.kwhDelivered + r.kwhDelivered).toFixed(2));
+    cur.kwhDelivered = Number((cur.kwhDelivered + energyOf(r)).toFixed(2));
     cur.sessions += 1;
     stationAgg.set(key, cur);
   }
+  // Outlet breakdown (Outlet A and Outlet B are tracked separately)
+  const outletAgg = new Map<
+    string,
+    {
+      key: string;
+      stationId: string;
+      stationName: string;
+      connectorId: number;
+      connectorLabel: string;
+      revenueGhs: number;
+      billedKwh: number;
+      dispensedKwh: number;
+      sessions: number;
+    }
+  >();
+  for (const r of periodRecords) {
+    const key = `${r.stationId}:${r.connectorId}`;
+    const cur = outletAgg.get(key) || {
+      key,
+      stationId: r.stationId,
+      stationName: r.stationName,
+      connectorId: r.connectorId,
+      connectorLabel:
+        r.connectorLabel || (r.connectorId === 2 ? 'Outlet B' : r.connectorId === 1 ? 'Outlet A' : 'Not recorded'),
+      revenueGhs: 0,
+      billedKwh: 0,
+      dispensedKwh: 0,
+      sessions: 0,
+    };
+    cur.revenueGhs = Number((cur.revenueGhs + r.amountGhs).toFixed(2));
+    cur.billedKwh = Number((cur.billedKwh + r.kwhDelivered).toFixed(3));
+    cur.dispensedKwh = Number((cur.dispensedKwh + energyOf(r)).toFixed(3));
+    cur.sessions += 1;
+    outletAgg.set(key, cur);
+  }
+  const byOutlet = Array.from(outletAgg.values()).sort((a, b) => a.key.localeCompare(b.key));
+
   const byStation = Array.from(stationAgg.values()).sort((a, b) => b.revenueGhs - a.revenueGhs);
 
   // Source breakdown (App Wallet vs Direct Machine / RFID vs Fleet)
@@ -496,7 +582,7 @@ export function buildChargingRevenueDashboard(
   for (const r of periodRecords) {
     const bucket = sourceAgg[r.source] || sourceAgg.APP_WALLET;
     bucket.revenueGhs = Number((bucket.revenueGhs + r.amountGhs).toFixed(2));
-    bucket.kwhDelivered = Number((bucket.kwhDelivered + r.kwhDelivered).toFixed(2));
+    bucket.kwhDelivered = Number((bucket.kwhDelivered + energyOf(r)).toFixed(2));
     bucket.sessions += 1;
   }
 
@@ -516,7 +602,7 @@ export function buildChargingRevenueDashboard(
     const entry = dailyMap.get(dayKey);
     if (entry) {
       entry.revenueGhs = Number((entry.revenueGhs + r.amountGhs).toFixed(2));
-      entry.kwhDelivered = Number((entry.kwhDelivered + r.kwhDelivered).toFixed(2));
+      entry.kwhDelivered = Number((entry.kwhDelivered + energyOf(r)).toFixed(2));
       entry.sessions += 1;
     }
   }
@@ -568,7 +654,7 @@ export function buildChargingRevenueDashboard(
       walletBalanceGhs: 0,
     };
     existing.sessions += 1;
-    existing.kwhDelivered = Number((existing.kwhDelivered + r.kwhDelivered).toFixed(2));
+    existing.kwhDelivered = Number((existing.kwhDelivered + energyOf(r)).toFixed(2));
     existing.chargingRevenueGhs = Number((existing.chargingRevenueGhs + r.amountGhs).toFixed(2));
     if (!existing.lastChargedAt || new Date(r.endedAt) > new Date(existing.lastChargedAt)) {
       existing.lastChargedAt = r.endedAt;
@@ -705,6 +791,7 @@ export function buildChargingRevenueDashboard(
     activeEscrowSessions,
     moneyTrail: moneyTrail.slice(0, 150),
     byStation,
+    byOutlet,
     bySource: sourceAgg,
     dailyTrend,
     byDriver,

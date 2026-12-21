@@ -6108,3 +6108,32 @@ html[data-wp-theme='light'] .wp-charge-price-row.is-total strong.is-lime {
     grid-template-columns: 1fr;
   }
 }
+
+/* Charger ledger tables (admin) */
+.wa-ledger-table { display: grid; gap: 0; margin-top: 6px; }
+.wa-ledger-row { display: grid; gap: 12px; align-items: center; padding: 11px 4px; border-top: 1px solid rgba(207,239,200,.09); font-size: 13px; color: #e7f1e3; }
+.wa-ledger-row small { display: block; margin-top: 2px; color: #93a796; font-size: 11px; }
+.wa-ledger-row strong { font-weight: 700; }
+.wa-ledger-head { border-top: 0; color: #93a796; font-size: 11px; font-weight: 700; padding-bottom: 6px; }
+.wa-ledger-5 { grid-template-columns: minmax(150px, 1.5fr) minmax(90px, 1fr) minmax(110px, 1.1fr) minmax(110px, 1fr) minmax(110px, 1fr); }
+.wa-ledger-4 { grid-template-columns: minmax(160px, 2fr) 70px minmax(110px, 1fr) 90px; }
+.wa-ledger-note { margin: 12px 0 0; color: #93a796; font-size: 12px; line-height: 1.5; }
+.wa-ledger-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+.wa-ledger-form label { display: grid; gap: 6px; }
+.wa-ledger-form label.is-wide { grid-column: 1 / -1; }
+.wa-ledger-form label > span { color: #b6c8b6; font-size: 12px; font-weight: 600; }
+.wa-ledger-form input, .wa-ledger-form select, .wa-ledger-form textarea { width: 100%; padding: 10px 12px; border: 1px solid rgba(207,239,200,.16); border-radius: 10px; background: rgba(255,255,255,.045); color: #f8fbf4; font: inherit; font-size: 13px; outline: 0; }
+.wa-ledger-form select option { background: #10190f; color: #f8fbf4; }
+.wa-ledger-form textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.wa-ledger-form input:focus, .wa-ledger-form select:focus, .wa-ledger-form textarea:focus { border-color: rgba(189,242,46,.6); }
+.wa-ledger-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; }
+.wa-ledger-details { margin-top: 14px; font-size: 12px; color: #b6c8b6; }
+.wa-ledger-details summary { cursor: pointer; font-weight: 600; }
+.wa-ledger-kv { display: grid; gap: 0; margin-top: 8px; max-height: 280px; overflow: auto; }
+.wa-ledger-kv > div { display: grid; grid-template-columns: minmax(140px, 1fr) 1.4fr; gap: 10px; padding: 6px 2px; border-top: 1px solid rgba(207,239,200,.07); word-break: break-word; }
+.wa-ledger-kv span { color: #93a796; }
+@media (max-width: 720px) {
+  .wa-ledger-5, .wa-ledger-4 { grid-template-columns: 1fr 1fr; }
+  .wa-ledger-head { display: none; }
+  .wa-ledger-form { grid-template-columns: 1fr; }
+}

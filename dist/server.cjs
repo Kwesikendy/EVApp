@@ -38,8 +38,8 @@ module.exports = __toCommonJS(server_exports);
 var import_config = require("dotenv/config");
 var import_http = __toESM(require("http"), 1);
 var import_express = __toESM(require("express"), 1);
-var import_path5 = __toESM(require("path"), 1);
-var import_fs5 = __toESM(require("fs"), 1);
+var import_path6 = __toESM(require("path"), 1);
+var import_fs6 = __toESM(require("fs"), 1);
 
 // server/auth.ts
 var import_pg = require("pg");
@@ -1080,6 +1080,12 @@ function persistRecordToCloud(rec) {
   }
 }
 loadFromDisk();
+function getLedgerSqlPools() {
+  return {
+    mysql: mysqlReady2 ? mysqlPool2 : null,
+    pg: pgReady2 ? pgPool2 : null
+  };
+}
 async function initChargingLedgerStore(existingUsers = []) {
   const mPool = ensureMysqlPool2();
   if (mPool) {
@@ -1164,8 +1170,8 @@ async function initChargingLedgerStore(existingUsers = []) {
           reference: tx.reference || tx.id,
           stationId: tx.stationName?.includes("Station 2") ? "CL-KSI-002" : "CL-KSI-001",
           stationName: tx.stationName?.includes("Station 2") ? "Wilpower Station 2" : "Wilpower Station 1",
-          connectorId: 1,
-          connectorLabel: "Outlet A",
+          connectorId: 0,
+          connectorLabel: "Not recorded",
           source: "APP_WALLET",
           driverName: u.displayName || u.phoneNumber,
           driverPhone: u.phoneNumber,
@@ -1228,6 +1234,27 @@ function recordCompletedChargingSession(params) {
   persistRecordToCloud(rec);
   return rec;
 }
+function energyOf(r) {
+  return typeof r.chargerKwh === "number" ? r.chargerKwh : r.kwhDelivered;
+}
+function attachChargerReading(p) {
+  if (!(p.meterStopWh >= p.meterStartWh)) return false;
+  const cutoff = Date.now() - 6 * 60 * 60 * 1e3;
+  let match;
+  for (const r of CHARGING_RECORDS.values()) {
+    if (r.stationId !== p.stationId || r.transactionId !== p.transactionId) continue;
+    if (p.connectorId !== void 0 && r.connectorId !== p.connectorId) continue;
+    if (new Date(r.endedAt).getTime() < cutoff) continue;
+    if (!match || new Date(r.endedAt) > new Date(match.endedAt)) match = r;
+  }
+  if (!match) return false;
+  match.chargerMeterStartWh = Math.round(p.meterStartWh);
+  match.chargerMeterStopWh = Math.round(p.meterStopWh);
+  match.chargerKwh = Number(((p.meterStopWh - p.meterStartWh) / 1e3).toFixed(3));
+  saveToDisk();
+  persistRecordToCloud(match);
+  return true;
+}
 function getAllChargingRecords() {
   return Array.from(CHARGING_RECORDS.values()).sort(
     (a, b) => new Date(b.endedAt).getTime() - new Date(a.endedAt).getTime()
@@ -1272,8 +1299,8 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
         reference: tx.reference || tx.id,
         stationId: tx.stationName?.includes("Station 2") ? "CL-KSI-002" : "CL-KSI-001",
         stationName: tx.stationName?.includes("Station 2") ? "Wilpower Station 2" : "Wilpower Station 1",
-        connectorId: 1,
-        connectorLabel: "Outlet A",
+        connectorId: 0,
+        connectorLabel: "Not recorded",
         source: "APP_WALLET",
         driverName: u.displayName || u.phoneNumber,
         driverPhone: u.phoneNumber,
@@ -1294,11 +1321,13 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
   const filterByStart = (startMs) => startMs === 0 ? allRecords : allRecords.filter((r) => new Date(r.endedAt).getTime() >= startMs);
   const summarize = (list) => {
     const revenueGhs = Number(list.reduce((s, r) => s + r.amountGhs, 0).toFixed(2));
-    const kwhDelivered = Number(list.reduce((s, r) => s + r.kwhDelivered, 0).toFixed(2));
+    const kwhDelivered = Number(list.reduce((s, r) => s + energyOf(r), 0).toFixed(2));
+    const billedKwh = Number(list.reduce((s, r) => s + r.kwhDelivered, 0).toFixed(2));
     const sessions = list.length;
     return {
       revenueGhs,
       kwhDelivered,
+      billedKwh,
       sessions,
       avgRevenueGhs: sessions > 0 ? Number((revenueGhs / sessions).toFixed(2)) : 0,
       avgKwh: sessions > 0 ? Number((kwhDelivered / sessions).toFixed(2)) : 0
@@ -1349,10 +1378,31 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
       sessions: 0
     };
     cur.revenueGhs = Number((cur.revenueGhs + r.amountGhs).toFixed(2));
-    cur.kwhDelivered = Number((cur.kwhDelivered + r.kwhDelivered).toFixed(2));
+    cur.kwhDelivered = Number((cur.kwhDelivered + energyOf(r)).toFixed(2));
     cur.sessions += 1;
     stationAgg.set(key, cur);
   }
+  const outletAgg = /* @__PURE__ */ new Map();
+  for (const r of periodRecords) {
+    const key = `${r.stationId}:${r.connectorId}`;
+    const cur = outletAgg.get(key) || {
+      key,
+      stationId: r.stationId,
+      stationName: r.stationName,
+      connectorId: r.connectorId,
+      connectorLabel: r.connectorLabel || (r.connectorId === 2 ? "Outlet B" : r.connectorId === 1 ? "Outlet A" : "Not recorded"),
+      revenueGhs: 0,
+      billedKwh: 0,
+      dispensedKwh: 0,
+      sessions: 0
+    };
+    cur.revenueGhs = Number((cur.revenueGhs + r.amountGhs).toFixed(2));
+    cur.billedKwh = Number((cur.billedKwh + r.kwhDelivered).toFixed(3));
+    cur.dispensedKwh = Number((cur.dispensedKwh + energyOf(r)).toFixed(3));
+    cur.sessions += 1;
+    outletAgg.set(key, cur);
+  }
+  const byOutlet = Array.from(outletAgg.values()).sort((a, b) => a.key.localeCompare(b.key));
   const byStation = Array.from(stationAgg.values()).sort((a, b) => b.revenueGhs - a.revenueGhs);
   const sourceAgg = {
     APP_WALLET: { revenueGhs: 0, kwhDelivered: 0, sessions: 0 },
@@ -1362,7 +1412,7 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
   for (const r of periodRecords) {
     const bucket = sourceAgg[r.source] || sourceAgg.APP_WALLET;
     bucket.revenueGhs = Number((bucket.revenueGhs + r.amountGhs).toFixed(2));
-    bucket.kwhDelivered = Number((bucket.kwhDelivered + r.kwhDelivered).toFixed(2));
+    bucket.kwhDelivered = Number((bucket.kwhDelivered + energyOf(r)).toFixed(2));
     bucket.sessions += 1;
   }
   const dailyMap = /* @__PURE__ */ new Map();
@@ -1377,7 +1427,7 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
     const entry = dailyMap.get(dayKey);
     if (entry) {
       entry.revenueGhs = Number((entry.revenueGhs + r.amountGhs).toFixed(2));
-      entry.kwhDelivered = Number((entry.kwhDelivered + r.kwhDelivered).toFixed(2));
+      entry.kwhDelivered = Number((entry.kwhDelivered + energyOf(r)).toFixed(2));
       entry.sessions += 1;
     }
   }
@@ -1410,7 +1460,7 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
       walletBalanceGhs: 0
     };
     existing.sessions += 1;
-    existing.kwhDelivered = Number((existing.kwhDelivered + r.kwhDelivered).toFixed(2));
+    existing.kwhDelivered = Number((existing.kwhDelivered + energyOf(r)).toFixed(2));
     existing.chargingRevenueGhs = Number((existing.chargingRevenueGhs + r.amountGhs).toFixed(2));
     if (!existing.lastChargedAt || new Date(r.endedAt) > new Date(existing.lastChargedAt)) {
       existing.lastChargedAt = r.endedAt;
@@ -1527,6 +1577,7 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
     activeEscrowSessions,
     moneyTrail: moneyTrail.slice(0, 150),
     byStation,
+    byOutlet,
     bySource: sourceAgg,
     dailyTrend,
     byDriver,
@@ -1534,10 +1585,396 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
   };
 }
 
-// server/support.ts
+// server/chargerLedger.ts
 var import_fs3 = __toESM(require("fs"), 1);
 var import_os3 = __toESM(require("os"), 1);
 var import_path3 = __toESM(require("path"), 1);
+var DATA_DIR3 = process.env.VERCEL ? import_path3.default.join("/tmp", "xcharge-data") : process.cwd().includes("hbuilds") ? import_path3.default.join(import_os3.default.homedir(), ".wilpower-data") : import_path3.default.join(process.cwd(), "data");
+var TX_FILE = import_path3.default.join(DATA_DIR3, "charger-transactions.json");
+var BATCH_FILE = import_path3.default.join(DATA_DIR3, "charger-import-batches.json");
+var AUDIT_FILE = import_path3.default.join(DATA_DIR3, "charger-import-audit.log");
+var TRANSACTIONS = /* @__PURE__ */ new Map();
+var BATCHES = /* @__PURE__ */ new Map();
+function readJsonArray(file) {
+  try {
+    if (!import_fs3.default.existsSync(file)) return [];
+    const parsed = JSON.parse(import_fs3.default.readFileSync(file, "utf-8"));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    console.warn("[Charger Ledger] Disk load warning:", err?.message || err);
+    return [];
+  }
+}
+function writeJson(file, value) {
+  try {
+    if (!import_fs3.default.existsSync(DATA_DIR3)) import_fs3.default.mkdirSync(DATA_DIR3, { recursive: true });
+    const tmp = `${file}.tmp`;
+    import_fs3.default.writeFileSync(tmp, JSON.stringify(value, null, 2), "utf-8");
+    import_fs3.default.renameSync(tmp, file);
+  } catch (err) {
+    console.warn("[Charger Ledger] Disk save warning:", err?.message || err);
+  }
+}
+function saveAll() {
+  writeJson(TX_FILE, Array.from(TRANSACTIONS.values()));
+  writeJson(BATCH_FILE, Array.from(BATCHES.values()));
+}
+function auditLog(line) {
+  try {
+    if (!import_fs3.default.existsSync(DATA_DIR3)) import_fs3.default.mkdirSync(DATA_DIR3, { recursive: true });
+    import_fs3.default.appendFileSync(AUDIT_FILE, `${(/* @__PURE__ */ new Date()).toISOString()} ${line}
+`, "utf-8");
+  } catch {
+  }
+}
+for (const t of readJsonArray(TX_FILE)) {
+  if (t?.id) TRANSACTIONS.set(t.id, t);
+}
+for (const b of readJsonArray(BATCH_FILE)) {
+  if (b?.id) BATCHES.set(b.id, b);
+}
+function persistToCloud(kind, id, data, deleted = false) {
+  const { mysql: mysql4, pg } = getLedgerSqlPools();
+  const table = kind === "tx" ? "wilpower_charger_transactions" : "wilpower_charger_import_batches";
+  if (mysql4) {
+    const q = deleted ? mysql4.query(`DELETE FROM ${table} WHERE id = ?`, [id]) : mysql4.query(
+      `INSERT INTO ${table} (id, data) VALUES (?, ?)
+           ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = CURRENT_TIMESTAMP`,
+      [id, JSON.stringify(data)]
+    );
+    void q.catch((err) => console.error("[Charger Ledger] MySQL write failed:", err?.message || err));
+    return;
+  }
+  if (pg) {
+    const q = deleted ? pg.query(`DELETE FROM ${table} WHERE id = $1`, [id]) : pg.query(
+      `INSERT INTO ${table} (id, data, updated_at) VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+      [id, JSON.stringify(data)]
+    );
+    void q.catch((err) => console.error("[Charger Ledger] Postgres write failed:", err?.message || err));
+  }
+}
+async function initChargerLedgerStore() {
+  const { mysql: mysql4, pg } = getLedgerSqlPools();
+  try {
+    if (mysql4) {
+      for (const table of ["wilpower_charger_transactions", "wilpower_charger_import_batches"]) {
+        await mysql4.query(`
+          CREATE TABLE IF NOT EXISTS ${table} (
+            id VARCHAR(190) PRIMARY KEY,
+            data LONGTEXT NOT NULL,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        `);
+      }
+      const [txRows] = await mysql4.query("SELECT id, data FROM wilpower_charger_transactions");
+      for (const row of txRows || []) {
+        const rec = typeof row.data === "string" ? JSON.parse(row.data) : row.data;
+        if (rec?.id) TRANSACTIONS.set(rec.id, rec);
+      }
+      const [bRows] = await mysql4.query("SELECT id, data FROM wilpower_charger_import_batches");
+      for (const row of bRows || []) {
+        const rec = typeof row.data === "string" ? JSON.parse(row.data) : row.data;
+        if (rec?.id) BATCHES.set(rec.id, rec);
+      }
+    } else if (pg) {
+      for (const table of ["wilpower_charger_transactions", "wilpower_charger_import_batches"]) {
+        await pg.query(`
+          CREATE TABLE IF NOT EXISTS ${table} (
+            id TEXT PRIMARY KEY,
+            data JSONB NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `);
+      }
+      const tx = await pg.query("SELECT id, data FROM wilpower_charger_transactions");
+      for (const row of tx.rows) if (row.data?.id) TRANSACTIONS.set(row.data.id, row.data);
+      const b = await pg.query("SELECT id, data FROM wilpower_charger_import_batches");
+      for (const row of b.rows) if (row.data?.id) BATCHES.set(row.data.id, row.data);
+    }
+    console.log(`[Charger Ledger] Loaded ${TRANSACTIONS.size} charger transaction records.`);
+  } catch (err) {
+    console.warn("[Charger Ledger] Cloud init failed (using disk copy):", err?.message || err);
+  }
+}
+function connectorLabel(connectorId) {
+  if (connectorId === 1) return "Outlet A";
+  if (connectorId === 2) return "Outlet B";
+  return connectorId > 0 ? `Outlet ${connectorId}` : "Not recorded";
+}
+function round3(n) {
+  return Number(n.toFixed(3));
+}
+function finalizeDerived(t) {
+  if (t.meterStopWh !== void 0 && t.meterStopWh >= t.meterStartWh) {
+    t.energyKwh = round3((t.meterStopWh - t.meterStartWh) / 1e3);
+  }
+  if (t.stoppedAt) {
+    const s = Date.parse(t.startedAt);
+    const e = Date.parse(t.stoppedAt);
+    if (Number.isFinite(s) && Number.isFinite(e) && e >= s) {
+      t.durationSeconds = Math.round((e - s) / 1e3);
+    }
+  }
+}
+function naturalKey(t) {
+  const ts = Date.parse(t.startedAt);
+  const bucket = Number.isFinite(ts) ? Math.floor(ts / 1e3) : t.startedAt;
+  return `${t.stationId}|${t.connectorId}|${bucket}|${Math.round(t.meterStartWh)}`;
+}
+function findDuplicate(candidate) {
+  const key = naturalKey(candidate);
+  for (const t of TRANSACTIONS.values()) {
+    if (naturalKey(t) === key) return t;
+  }
+  return void 0;
+}
+function recordChargerStart(p) {
+  const startedAt = p.startedAt && Number.isFinite(Date.parse(p.startedAt)) ? new Date(p.startedAt).toISOString() : (/* @__PURE__ */ new Date()).toISOString();
+  const candidate = { stationId: p.stationId, connectorId: p.connectorId, startedAt, meterStartWh: p.meterStartWh };
+  const existing = findDuplicate(candidate);
+  if (existing) return existing;
+  const t = {
+    id: `ctx-${p.stationId}-${p.connectorId}-${p.transactionId}-${Date.parse(startedAt)}`,
+    stationId: p.stationId,
+    connectorId: p.connectorId,
+    transactionId: p.transactionId,
+    idTag: p.idTag,
+    startedAt,
+    meterStartWh: Math.round(p.meterStartWh),
+    status: "IN_PROGRESS",
+    source: p.replay ? "OFFLINE_REPLAY" : "LIVE_OCPP",
+    recordedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  TRANSACTIONS.set(t.id, t);
+  saveAll();
+  persistToCloud("tx", t.id, t);
+  return t;
+}
+function findOpenByTransaction(stationId, transactionId, connectorId) {
+  let best;
+  for (const t of TRANSACTIONS.values()) {
+    if (t.stationId !== stationId || t.transactionId !== transactionId || t.status !== "IN_PROGRESS") continue;
+    if (connectorId !== void 0 && t.connectorId !== connectorId) continue;
+    if (!best || Date.parse(t.startedAt) > Date.parse(best.startedAt)) best = t;
+  }
+  return best;
+}
+function anchorChargerStartMeter(p) {
+  if (p.transactionId === void 0) return;
+  const open = findOpenByTransaction(p.stationId, p.transactionId, p.connectorId);
+  if (!open || open.meterStartWh !== 0 || p.lifetimeWh <= 5e3) return;
+  open.meterStartWh = Math.round(p.lifetimeWh);
+  saveAll();
+  persistToCloud("tx", open.id, open);
+}
+function recordChargerStop(p) {
+  const open = findOpenByTransaction(p.stationId, p.transactionId, p.connectorId);
+  if (!open) return null;
+  open.meterStopWh = Math.round(p.meterStopWh);
+  open.stoppedAt = p.stoppedAt && Number.isFinite(Date.parse(p.stoppedAt)) ? new Date(p.stoppedAt).toISOString() : (/* @__PURE__ */ new Date()).toISOString();
+  open.stopReason = p.reason || "Local";
+  open.status = "COMPLETED";
+  finalizeDerived(open);
+  saveAll();
+  persistToCloud("tx", open.id, open);
+  return open;
+}
+function getHighestRecordedTransactionId() {
+  let max = 0;
+  for (const t of TRANSACTIONS.values()) {
+    if (t.source !== "IMPORT" && t.transactionId && t.transactionId > max) max = t.transactionId;
+  }
+  return max;
+}
+function parseTimestamp(v) {
+  if (v === void 0 || v === null || v === "") return null;
+  const ms = typeof v === "number" ? v < 1e12 ? v * 1e3 : v : Date.parse(String(v));
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+function toWh(v, unit, fieldName) {
+  if (v === void 0 || v === null || v === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) return null;
+  const u = (unit || "").toLowerCase();
+  if (u === "kwh") return Math.round(n * 1e3);
+  if (u === "wh") return Math.round(n);
+  void fieldName;
+  return null;
+}
+function resolveConnector(raw) {
+  const v = raw.connectorId ?? raw.connector ?? raw.gun ?? raw.outlet;
+  if (v === void 0 || v === null) return null;
+  const s = String(v).trim().toUpperCase();
+  if (s === "A" || s === "OUTLET A" || s === "GUN A") return 1;
+  if (s === "B" || s === "OUTLET B" || s === "GUN B") return 2;
+  const n = Number(s);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+function importHistoricalChargerRecords(input) {
+  const results = [];
+  const batchId = `imp-${Date.now().toString(36)}`;
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const pending = [];
+  const seenInFile = /* @__PURE__ */ new Set();
+  input.rows.forEach((raw, index) => {
+    const connectorId = resolveConnector(raw || {});
+    const startedAt = parseTimestamp(raw?.startedAt ?? raw?.startTime ?? raw?.start);
+    const stoppedAt = parseTimestamp(raw?.stoppedAt ?? raw?.endTime ?? raw?.stopTime ?? raw?.end);
+    const meterStartWh = toWh(raw?.meterStart ?? raw?.startMeter, input.meterUnit, "meterStart");
+    const meterStopWh = toWh(raw?.meterStop ?? raw?.endMeter ?? raw?.stopMeter, input.meterUnit, "meterStop");
+    const txIdRaw = raw?.transactionId ?? raw?.orderId ?? raw?.serial;
+    const transactionId = Number.isFinite(Number(txIdRaw)) && txIdRaw !== "" && txIdRaw !== null && txIdRaw !== void 0 ? Number(txIdRaw) : void 0;
+    const problems = [];
+    if (connectorId === null) problems.push("connector not identifiable");
+    if (!startedAt) problems.push("start time missing or invalid");
+    if (meterStartWh === null) problems.push("start meter missing or invalid");
+    if (stoppedAt && startedAt && Date.parse(stoppedAt) < Date.parse(startedAt)) problems.push("stop time is before start time");
+    if (meterStopWh !== null && meterStartWh !== null && meterStopWh < meterStartWh) problems.push("stop meter is below start meter");
+    if (problems.length) {
+      results.push({ index, outcome: "rejected", reason: problems.join("; ") });
+      return;
+    }
+    const base = { stationId: input.stationId, connectorId, startedAt, meterStartWh };
+    const key = naturalKey(base);
+    if (seenInFile.has(key) || findDuplicate(base)) {
+      results.push({ index, outcome: "skipped_duplicate", reason: "same station, outlet, start time and start meter already recorded" });
+      return;
+    }
+    seenInFile.add(key);
+    const tx = {
+      id: `${batchId}-${index}`,
+      stationId: input.stationId,
+      connectorId,
+      transactionId,
+      idTag: raw?.idTag ? String(raw.idTag).slice(0, 40) : void 0,
+      startedAt,
+      stoppedAt: stoppedAt || void 0,
+      meterStartWh,
+      meterStopWh: meterStopWh ?? void 0,
+      status: stoppedAt && meterStopWh !== null ? "COMPLETED" : "IN_PROGRESS",
+      stopReason: raw?.stopReason ? String(raw.stopReason).slice(0, 40) : void 0,
+      source: "IMPORT",
+      originalSource: input.originalSource,
+      importBatchId: batchId,
+      importedAt: now,
+      recordedAt: now
+    };
+    finalizeDerived(tx);
+    if (!(stoppedAt && meterStopWh !== null)) tx.status = "IN_PROGRESS";
+    pending.push(tx);
+    results.push({ index, outcome: "inserted", id: tx.id });
+  });
+  const summary = {
+    batchId: input.dryRun ? null : batchId,
+    dryRun: input.dryRun,
+    total: input.rows.length,
+    inserted: results.filter((r) => r.outcome === "inserted").length,
+    skipped: results.filter((r) => r.outcome === "skipped_duplicate").length,
+    rejected: results.filter((r) => r.outcome === "rejected").length,
+    results
+  };
+  if (!input.dryRun && pending.length > 0) {
+    for (const tx of pending) {
+      TRANSACTIONS.set(tx.id, tx);
+      persistToCloud("tx", tx.id, tx);
+    }
+    const batch = {
+      id: batchId,
+      createdAt: now,
+      label: (input.label || "Historical import").slice(0, 80),
+      originalSource: input.originalSource,
+      inserted: summary.inserted,
+      skipped: summary.skipped,
+      rejected: summary.rejected
+    };
+    BATCHES.set(batchId, batch);
+    persistToCloud("batch", batchId, batch);
+    saveAll();
+  }
+  if (!input.dryRun) {
+    auditLog(
+      `import batch=${batchId} source="${input.originalSource}" inserted=${summary.inserted} skipped=${summary.skipped} rejected=${summary.rejected}`
+    );
+    for (const r of results) {
+      if (r.outcome !== "inserted") auditLog(`  row ${r.index} ${r.outcome}: ${r.reason || ""}`);
+    }
+  }
+  return summary;
+}
+function rollbackImportBatch(batchId) {
+  const batch = BATCHES.get(batchId);
+  if (!batch || batch.rolledBackAt) return null;
+  let removed = 0;
+  for (const [id, t] of Array.from(TRANSACTIONS.entries())) {
+    if (t.importBatchId === batchId && t.source === "IMPORT") {
+      TRANSACTIONS.delete(id);
+      persistToCloud("tx", id, null, true);
+      removed++;
+    }
+  }
+  batch.rolledBackAt = (/* @__PURE__ */ new Date()).toISOString();
+  persistToCloud("batch", batch.id, batch);
+  saveAll();
+  auditLog(`rollback batch=${batchId} removed=${removed}`);
+  return { removed };
+}
+function listChargerTransactions(limit = 200) {
+  return Array.from(TRANSACTIONS.values()).sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt)).slice(0, limit);
+}
+function listImportBatches() {
+  return Array.from(BATCHES.values()).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+}
+function buildOutletMeterSummary() {
+  const groups = /* @__PURE__ */ new Map();
+  for (const t of TRANSACTIONS.values()) {
+    const key = `${t.stationId}:${t.connectorId}`;
+    const list = groups.get(key) || [];
+    list.push(t);
+    groups.set(key, list);
+  }
+  const out = [];
+  for (const [key, list] of groups) {
+    const sorted = [...list].sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+    const live = sorted.filter((t) => t.source !== "IMPORT");
+    const imported = sorted.filter((t) => t.source === "IMPORT");
+    const gaps = [];
+    let unexplained = 0;
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1];
+      const cur = sorted[i];
+      if (prev.meterStopWh === void 0) continue;
+      const diff = cur.meterStartWh - prev.meterStopWh;
+      if (diff > 10) {
+        gaps.push({ afterAt: prev.stoppedAt || prev.startedAt, beforeAt: cur.startedAt, kwh: round3(diff / 1e3) });
+        unexplained += diff;
+      }
+    }
+    const completedWithEnergy = (t) => t.energyKwh !== void 0;
+    const last = sorted[sorted.length - 1];
+    out.push({
+      key,
+      stationId: sorted[0].stationId,
+      connectorId: sorted[0].connectorId,
+      label: connectorLabel(sorted[0].connectorId),
+      liveSessions: live.filter(completedWithEnergy).length,
+      liveKwh: round3(live.reduce((s, t) => s + (t.energyKwh || 0), 0)),
+      importedSessions: imported.filter(completedWithEnergy).length,
+      importedKwh: round3(imported.reduce((s, t) => s + (t.energyKwh || 0), 0)),
+      openSessions: sorted.filter((t) => t.status === "IN_PROGRESS" && t.source !== "IMPORT").length,
+      firstMeterStartKwh: round3(sorted[0].meterStartWh / 1e3),
+      latestMeterKwh: round3((last.meterStopWh ?? last.meterStartWh) / 1e3),
+      unexplainedKwh: round3(unexplained / 1e3),
+      gaps: gaps.slice(-10)
+    });
+  }
+  return out.sort((a, b) => a.key.localeCompare(b.key));
+}
+
+// server/support.ts
+var import_fs4 = __toESM(require("fs"), 1);
+var import_os4 = __toESM(require("os"), 1);
+var import_path4 = __toESM(require("path"), 1);
 var import_pg3 = require("pg");
 var import_promise3 = __toESM(require("mysql2/promise"), 1);
 var VALID_CATEGORIES = [
@@ -1547,8 +1984,8 @@ var VALID_CATEGORIES = [
   "Station Hardware",
   "General Inquiry"
 ];
-var DATA_DIR3 = process.env.VERCEL ? import_path3.default.join("/tmp", "xcharge-data") : process.cwd().includes("hbuilds") ? import_path3.default.join(import_os3.default.homedir(), ".wilpower-data") : import_path3.default.join(process.cwd(), "data");
-var TICKETS_FILE = import_path3.default.join(DATA_DIR3, "support-tickets.json");
+var DATA_DIR4 = process.env.VERCEL ? import_path4.default.join("/tmp", "xcharge-data") : process.cwd().includes("hbuilds") ? import_path4.default.join(import_os4.default.homedir(), ".wilpower-data") : import_path4.default.join(process.cwd(), "data");
+var TICKETS_FILE = import_path4.default.join(DATA_DIR4, "support-tickets.json");
 var TICKETS_DB = /* @__PURE__ */ new Map();
 function cleanEnv3(val) {
   return (val || "").replace(/^["']|["']$/g, "").trim();
@@ -1605,8 +2042,8 @@ function ensurePgPool3() {
 }
 function loadTicketsFromDisk() {
   try {
-    if (!import_fs3.default.existsSync(TICKETS_FILE)) return;
-    const raw = import_fs3.default.readFileSync(TICKETS_FILE, "utf-8");
+    if (!import_fs4.default.existsSync(TICKETS_FILE)) return;
+    const raw = import_fs4.default.readFileSync(TICKETS_FILE, "utf-8");
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
       for (const item of parsed) {
@@ -1622,11 +2059,11 @@ function loadTicketsFromDisk() {
 loadTicketsFromDisk();
 function saveTicketsToDisk() {
   try {
-    if (!import_fs3.default.existsSync(DATA_DIR3)) {
-      import_fs3.default.mkdirSync(DATA_DIR3, { recursive: true });
+    if (!import_fs4.default.existsSync(DATA_DIR4)) {
+      import_fs4.default.mkdirSync(DATA_DIR4, { recursive: true });
     }
     const list = Array.from(TICKETS_DB.values());
-    import_fs3.default.writeFileSync(TICKETS_FILE, JSON.stringify(list, null, 2), "utf-8");
+    import_fs4.default.writeFileSync(TICKETS_FILE, JSON.stringify(list, null, 2), "utf-8");
   } catch (err) {
     console.error("[Wilpower Support DB] Failed to persist local tickets:", err?.message || err);
   }
@@ -1896,10 +2333,10 @@ function parseMetadata(value) {
   }
   return {};
 }
-async function paystackRequest(path6, init) {
+async function paystackRequest(path7, init) {
   const key = secretKey();
   if (!key) throw new Error("PAYSTACK_SECRET_KEY is not configured on the server.");
-  const response = await fetch(`${PAYSTACK_API_URL}${path6}`, {
+  const response = await fetch(`${PAYSTACK_API_URL}${path7}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${key}`,
@@ -2044,14 +2481,14 @@ function settlePaystackTransaction(transaction) {
 
 // server/admin.ts
 var import_crypto3 = __toESM(require("crypto"), 1);
-var import_fs4 = __toESM(require("fs"), 1);
-var import_path4 = __toESM(require("path"), 1);
+var import_fs5 = __toESM(require("fs"), 1);
+var import_path5 = __toESM(require("path"), 1);
 var ADMIN_COOKIE = "wilpower_admin_session";
 var SESSION_TTL_SECONDS = 60 * 60 * 8;
 var DEFAULT_ADMIN_EMAIL = "admin@wilpower.local";
 var DEFAULT_ADMIN_PASSWORD = "WilpowerLocalAdmin!2026";
-var ADMIN_DATA_DIR = process.env.VERCEL ? import_path4.default.join("/tmp", "xcharge-data") : import_path4.default.join(process.cwd(), "data");
-var ADMIN_PASSWORD_FILE = import_path4.default.join(ADMIN_DATA_DIR, "admin-password.json");
+var ADMIN_DATA_DIR = process.env.VERCEL ? import_path5.default.join("/tmp", "xcharge-data") : import_path5.default.join(process.cwd(), "data");
+var ADMIN_PASSWORD_FILE = import_path5.default.join(ADMIN_DATA_DIR, "admin-password.json");
 function isProduction() {
   return process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
 }
@@ -2072,8 +2509,8 @@ function configuredCredentials() {
 }
 function readPasswordOverride() {
   try {
-    if (!import_fs4.default.existsSync(ADMIN_PASSWORD_FILE)) return null;
-    const value = JSON.parse(import_fs4.default.readFileSync(ADMIN_PASSWORD_FILE, "utf8"));
+    if (!import_fs5.default.existsSync(ADMIN_PASSWORD_FILE)) return null;
+    const value = JSON.parse(import_fs5.default.readFileSync(ADMIN_PASSWORD_FILE, "utf8"));
     return value?.salt && value?.hash ? value : null;
   } catch {
     return null;
@@ -2109,8 +2546,8 @@ function hasConfiguredPasswordOverride() {
 function savePasswordOverride(password) {
   const hashed = hashPassword(password);
   try {
-    if (!import_fs4.default.existsSync(ADMIN_DATA_DIR)) import_fs4.default.mkdirSync(ADMIN_DATA_DIR, { recursive: true });
-    import_fs4.default.writeFileSync(ADMIN_PASSWORD_FILE, JSON.stringify({ ...hashed, changedAt: (/* @__PURE__ */ new Date()).toISOString() }, null, 2), "utf8");
+    if (!import_fs5.default.existsSync(ADMIN_DATA_DIR)) import_fs5.default.mkdirSync(ADMIN_DATA_DIR, { recursive: true });
+    import_fs5.default.writeFileSync(ADMIN_PASSWORD_FILE, JSON.stringify({ ...hashed, changedAt: (/* @__PURE__ */ new Date()).toISOString() }, null, 2), "utf8");
     return true;
   } catch (error) {
     console.error("[Admin Auth] Could not persist password change:", error);
@@ -2498,6 +2935,8 @@ var Ocpp16Engine = class {
       }
     ];
     this.nextTransactionId = 98420;
+    /** Which outlet each transaction belongs to, so Stop/Meter frames never cross over between guns. */
+    this.txMeta = /* @__PURE__ */ new Map();
     this.nextReservationId = 501;
     this.diagnosticsStatus = "Idle";
     this.firmwareStatus = "Idle";
@@ -2510,6 +2949,11 @@ var Ocpp16Engine = class {
     this.pendingCalls = /* @__PURE__ */ new Map();
     this.ctx = ctx;
     this.startHeartbeatWatchdog(18e4);
+  }
+  seedTransactionCounter(highestSeen) {
+    if (Number.isFinite(highestSeen) && highestSeen > this.nextTransactionId) {
+      this.nextTransactionId = highestSeen;
+    }
   }
   queueRemoteStop(rawChargeBoxId, transactionId) {
     const id = this.normalizeChargeBoxId(rawChargeBoxId);
@@ -2882,6 +3326,28 @@ var Ocpp16Engine = class {
         const idTag = String(payload.idTag || "VID-GH-8842-A");
         const meterStartWh = Number(payload.meterStart || 0);
         const transactionId = this.allocateTransactionId();
+        const startTsMs = payload.timestamp ? Date.parse(String(payload.timestamp)) : NaN;
+        const startAgeMs = Number.isFinite(startTsMs) ? Date.now() - startTsMs : 0;
+        const appSessionWaiting = this.ctx.getActiveSession(chargeBoxId, connectorId);
+        const isReplayStart = isRealHardware && !appSessionWaiting && startAgeMs > 15 * 60 * 1e3 && startAgeMs < 400 * 24 * 60 * 60 * 1e3;
+        if (isReplayStart) {
+          this.txMeta.set(transactionId, { connectorId, meterStartWh, replay: true });
+          this.ctx.onChargerTransactionEvent?.({
+            type: "START",
+            chargeBoxId,
+            connectorId,
+            transactionId,
+            idTag,
+            meterWh: meterStartWh,
+            timestamp: payload.timestamp,
+            replay: true
+          });
+          responsePayload = {
+            transactionId,
+            idTagInfo: { status: "Accepted", parentIdTag: "WILPOWER-GH" }
+          };
+          break;
+        }
         if (station) {
           const conn = station.connectors.find((c) => c.connectorId === connectorId || c.id === connectorId) || station.connectors[0];
           if (conn) {
@@ -2908,6 +3374,7 @@ var Ocpp16Engine = class {
             this.lastTransactionByConnector.set(`${chargeBoxId}:${conn ? conn.connectorId : connectorId}`, transactionId);
           }
         }
+        this.txMeta.set(transactionId, { connectorId, meterStartWh, replay: false });
         if (isRealHardware) {
           rhw.lastStartTransaction = {
             receivedAt: nowIso,
@@ -2916,6 +3383,16 @@ var Ocpp16Engine = class {
             idTag,
             meterStartWh
           };
+          this.ctx.onChargerTransactionEvent?.({
+            type: "START",
+            chargeBoxId,
+            connectorId,
+            transactionId,
+            idTag,
+            meterWh: meterStartWh,
+            timestamp: payload.timestamp,
+            replay: false
+          });
         }
         responsePayload = {
           transactionId,
@@ -2950,6 +3427,16 @@ var Ocpp16Engine = class {
               const isOutletSample = !location || location === "Outlet";
               if (measurand === "Energy.Active.Import.Register" && isOutletSample) {
                 const valWh = unit.toLowerCase() === "kwh" ? val * 1e3 : val;
+                if (isRealHardware && mvTransactionId !== void 0) {
+                  this.ctx.onChargerTransactionEvent?.({
+                    type: "METER",
+                    chargeBoxId,
+                    connectorId: mvConnectorId,
+                    transactionId: mvTransactionId,
+                    meterWh: valWh,
+                    replay: false
+                  });
+                }
                 if (active) {
                   if ((active.meterStartWh === void 0 || active.meterStartWh === 0) && valWh > 5e3 && active.elapsedSeconds < 25) {
                     active.meterStartWh = Math.round(valWh);
@@ -3026,12 +3513,32 @@ var Ocpp16Engine = class {
         const reason = payload.reason || "Local";
         const meterStopWh = payload.meterStop !== void 0 ? Number(payload.meterStop) : void 0;
         const txId = payload.transactionId !== void 0 ? Number(payload.transactionId) : void 0;
-        if (this.ctx.onRemoteStopSession) {
-          this.ctx.onRemoteStopSession({ chargeBoxId, transactionId: txId, reason, meterStopWh });
+        const stopMeta = txId !== void 0 ? this.txMeta.get(txId) : void 0;
+        const isReplayStop = Boolean(stopMeta?.replay);
+        if (!isReplayStop && this.ctx.onRemoteStopSession) {
+          this.ctx.onRemoteStopSession({
+            chargeBoxId,
+            connectorId: stopMeta?.connectorId,
+            transactionId: txId,
+            reason,
+            meterStopWh
+          });
+        }
+        if (isRealHardware && txId !== void 0 && meterStopWh !== void 0) {
+          this.ctx.onChargerTransactionEvent?.({
+            type: "STOP",
+            chargeBoxId,
+            connectorId: stopMeta?.connectorId,
+            transactionId: txId,
+            meterWh: meterStopWh,
+            timestamp: payload.timestamp,
+            reason: String(reason || "Local"),
+            replay: isReplayStop
+          });
         }
         if (isRealHardware) {
           const meterStop = meterStopWh ?? 0;
-          const startWh = rhw.lastStartTransaction?.meterStartWh ?? 0;
+          const startWh = stopMeta?.meterStartWh ?? rhw.lastStartTransaction?.meterStartWh ?? 0;
           const energyKwh = Math.max(0, (meterStop - startWh) / 1e3);
           const rate = station?.connectors?.[0]?.tariffPerKwh ?? 5;
           rhw.lastStopTransaction = {
@@ -3828,7 +4335,7 @@ app.use((req, _res, next) => {
   }
   next();
 });
-var publicDir = import_path5.default.join(process.cwd(), "public");
+var publicDir = import_path6.default.join(process.cwd(), "public");
 app.use(import_express.default.static(publicDir));
 app.get(
   [
@@ -3838,11 +4345,11 @@ app.get(
   ],
   (_req, res) => {
     const candidateFiles = [
-      import_path5.default.join(publicDir, "electric_vehicle_charging.mp4"),
-      import_path5.default.join(publicDir, "electric vehical charging.mp4")
+      import_path6.default.join(publicDir, "electric_vehicle_charging.mp4"),
+      import_path6.default.join(publicDir, "electric vehical charging.mp4")
     ];
     for (const file of candidateFiles) {
-      if (import_fs5.default.existsSync(file)) {
+      if (import_fs6.default.existsSync(file)) {
         return res.sendFile(file);
       }
     }
@@ -3851,10 +4358,10 @@ app.get(
 );
 app.post("/api/upload-video", import_express.default.raw({ type: "*/*", limit: "100mb" }), (req, res) => {
   try {
-    const target1 = import_path5.default.join(publicDir, "electric_vehicle_charging.mp4");
-    const target2 = import_path5.default.join(publicDir, "electric vehical charging.mp4");
-    import_fs5.default.writeFileSync(target1, req.body);
-    import_fs5.default.writeFileSync(target2, req.body);
+    const target1 = import_path6.default.join(publicDir, "electric_vehicle_charging.mp4");
+    const target2 = import_path6.default.join(publicDir, "electric vehical charging.mp4");
+    import_fs6.default.writeFileSync(target1, req.body);
+    import_fs6.default.writeFileSync(target2, req.body);
     res.json({ success: true, url: "/electric_vehicle_charging.mp4" });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -4057,6 +4564,19 @@ function deleteActiveSession(session) {
 function findActiveSession(opts = {}) {
   const all = Array.from(ACTIVE_SESSIONS.values());
   if (all.length === 0) return null;
+  if (opts.strict) {
+    const boxId = opts.chargeBoxId || opts.stationId;
+    if (opts.transactionId !== void 0) {
+      const byTx = all.find(
+        (ses) => ses.transactionId === opts.transactionId && (!boxId || ses.stationId === boxId || ses.chargeBoxId === boxId) && (opts.connectorId === void 0 || ses.connectorId === opts.connectorId)
+      );
+      if (byTx) return byTx;
+    }
+    if (boxId && opts.connectorId !== void 0) {
+      return ACTIVE_SESSIONS.get(sessionMapKey(boxId, opts.connectorId)) || null;
+    }
+    return null;
+  }
   if (opts.sessionId) {
     const byId = all.find((ses) => ses.sessionId === opts.sessionId);
     if (byId) return byId;
@@ -4263,7 +4783,50 @@ var OCPP_LOGS = [
 var SIMULATION_SPEED = 1;
 var ocpp16Engine = new Ocpp16Engine({
   getStations: () => STATIONS,
-  getActiveSession: (chargeBoxId, connectorId, transactionId) => findActiveSession({ chargeBoxId, connectorId, transactionId }),
+  getActiveSession: (chargeBoxId, connectorId, transactionId) => findActiveSession({ chargeBoxId, connectorId, transactionId, strict: true }),
+  onChargerTransactionEvent: (ev) => {
+    const stationId = ev.chargeBoxId;
+    try {
+      if (ev.type === "START" && ev.transactionId !== void 0) {
+        recordChargerStart({
+          stationId,
+          connectorId: ev.connectorId ?? 1,
+          transactionId: ev.transactionId,
+          idTag: ev.idTag,
+          meterStartWh: ev.meterWh,
+          startedAt: ev.timestamp,
+          replay: ev.replay
+        });
+      } else if (ev.type === "METER") {
+        anchorChargerStartMeter({
+          stationId,
+          connectorId: ev.connectorId,
+          transactionId: ev.transactionId,
+          lifetimeWh: ev.meterWh
+        });
+      } else if (ev.type === "STOP" && ev.transactionId !== void 0) {
+        const closed = recordChargerStop({
+          stationId,
+          connectorId: ev.connectorId,
+          transactionId: ev.transactionId,
+          meterStopWh: ev.meterWh,
+          stoppedAt: ev.timestamp,
+          reason: ev.reason
+        });
+        if (closed && !ev.replay && closed.meterStopWh !== void 0) {
+          attachChargerReading({
+            stationId,
+            connectorId: closed.connectorId,
+            transactionId: ev.transactionId,
+            meterStartWh: closed.meterStartWh,
+            meterStopWh: closed.meterStopWh
+          });
+        }
+      }
+    } catch (err) {
+      console.warn("[Charger Ledger] event capture warning:", err?.message || err);
+    }
+  },
   getAllActiveSessions: () => Array.from(ACTIVE_SESSIONS.values()),
   setActiveSession: (session) => {
     if (session) {
@@ -4362,7 +4925,7 @@ var ocpp16Engine = new Ocpp16Engine({
     return created;
   },
   onRemoteStopSession: ({ chargeBoxId, connectorId, transactionId, reason, meterStopWh }) => {
-    const target = findActiveSession({ chargeBoxId, connectorId, transactionId });
+    const target = findActiveSession({ chargeBoxId, connectorId, transactionId, strict: true });
     if (!target) {
       return { session: null, totalCostGhs: 0 };
     }
@@ -4576,7 +5139,68 @@ app.get("/api/admin/revenue", requireAdmin, (req, res) => {
     period,
     connectedIds
   );
-  res.json(payload);
+  res.json({
+    ...payload,
+    charger: {
+      outlets: buildOutletMeterSummary(),
+      recent: listChargerTransactions(120),
+      batches: listImportBatches()
+    }
+  });
+});
+app.post("/api/admin/charger-ledger/import", requireAdmin, (req, res) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : null;
+  const stationId = typeof req.body?.stationId === "string" ? req.body.stationId.trim() : "";
+  const meterUnit = req.body?.meterUnit === "Wh" ? "Wh" : req.body?.meterUnit === "kWh" ? "kWh" : null;
+  const originalSource = typeof req.body?.originalSource === "string" ? req.body.originalSource.trim().slice(0, 120) : "";
+  if (!rows || rows.length === 0 || rows.length > 5e3) {
+    res.status(400).json({ error: "Provide between 1 and 5000 rows." });
+    return;
+  }
+  if (!STATIONS.some((st) => st.stationId === stationId)) {
+    res.status(400).json({ error: "Choose a valid station." });
+    return;
+  }
+  if (!meterUnit) {
+    res.status(400).json({ error: "State whether the meter columns are in kWh or Wh." });
+    return;
+  }
+  if (!originalSource) {
+    res.status(400).json({ error: "Say where these records came from." });
+    return;
+  }
+  const result = importHistoricalChargerRecords({
+    rows,
+    stationId,
+    meterUnit,
+    originalSource,
+    label: typeof req.body?.label === "string" ? req.body.label : void 0,
+    dryRun: req.body?.dryRun !== false
+  });
+  res.json(result);
+});
+app.post("/api/admin/charger-ledger/rollback", requireAdmin, (req, res) => {
+  const batchId = typeof req.body?.batchId === "string" ? req.body.batchId.trim() : "";
+  const result = batchId ? rollbackImportBatch(batchId) : null;
+  if (!result) {
+    res.status(404).json({ error: "Import batch not found or already rolled back." });
+    return;
+  }
+  res.json({ success: true, ...result });
+});
+app.post("/api/admin/charger-ledger/probe", requireAdmin, async (req, res) => {
+  const stationId = typeof req.body?.stationId === "string" ? req.body.stationId.trim() : "CL-KSI-001";
+  const connected = ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === stationId);
+  if (!connected) {
+    res.status(409).json({ error: "This charger is not connected right now." });
+    return;
+  }
+  try {
+    const result = await ocpp16Engine.dispatchCentralSystemCommand(stationId, "GetConfiguration", {});
+    res.json({ success: true, response: result.responsePayload });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Charger did not answer." });
+  }
 });
 app.post("/api/admin/sessions/force-stop", requireAdmin, async (req, res) => {
   const sessionId = typeof req.body?.sessionId === "string" ? req.body.sessionId.trim() : "";
@@ -5928,6 +6552,8 @@ app.put("/api/user/profile", (req, res) => {
 async function startServer() {
   await initUserStore();
   await initChargingLedgerStore(getAllUsers());
+  await initChargerLedgerStore();
+  ocpp16Engine.seedTransactionCounter(getHighestRecordedTransactionId());
   await initSupportStore();
   const httpServer = import_http.default.createServer(app);
   attachOcpp16WebSocketServer(httpServer, ocpp16Engine);
@@ -5940,19 +6566,19 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const entryDir = process.argv[1] ? import_path5.default.dirname(import_path5.default.resolve(process.argv[1])) : process.cwd();
+    const entryDir = process.argv[1] ? import_path6.default.dirname(import_path6.default.resolve(process.argv[1])) : process.cwd();
     const candidateDistPaths = [
-      import_path5.default.join(entryDir, "dist"),
-      import_path5.default.resolve(entryDir, "..", "dist"),
-      import_path5.default.resolve(entryDir, "..", "public_html"),
-      import_path5.default.resolve(entryDir, "..", "public"),
-      import_path5.default.join(process.cwd(), "dist"),
-      import_path5.default.resolve(process.cwd(), "..", "dist")
+      import_path6.default.join(entryDir, "dist"),
+      import_path6.default.resolve(entryDir, "..", "dist"),
+      import_path6.default.resolve(entryDir, "..", "public_html"),
+      import_path6.default.resolve(entryDir, "..", "public"),
+      import_path6.default.join(process.cwd(), "dist"),
+      import_path6.default.resolve(process.cwd(), "..", "dist")
     ];
-    const distPath = candidateDistPaths.find((p) => import_fs5.default.existsSync(import_path5.default.join(p, "index.html"))) || candidateDistPaths[0];
+    const distPath = candidateDistPaths.find((p) => import_fs6.default.existsSync(import_path6.default.join(p, "index.html"))) || candidateDistPaths[0];
     app.use(import_express.default.static(distPath));
     app.get("*", (_req, res) => {
-      res.sendFile(import_path5.default.join(distPath, "index.html"));
+      res.sendFile(import_path6.default.join(distPath, "index.html"));
     });
   }
   httpServer.listen(PORT, "0.0.0.0", () => {
