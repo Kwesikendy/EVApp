@@ -3154,11 +3154,15 @@ var Ocpp16Engine = class {
     if (connectorId !== void 0) {
       const exact = this.lastTransactionByConnector.get(`${id}:${connectorId}`);
       if (exact) return exact;
+      const lastMv = this.rh(id).lastMeterValues;
+      if (lastMv && lastMv.connectorId === connectorId && lastMv.transactionId) {
+        return lastMv.transactionId;
+      }
     }
     for (const [k, v] of this.lastTransactionByConnector.entries()) {
       if (k.startsWith(`${id}:`)) return v;
     }
-    return this.rh(id).lastStartTransaction?.transactionId;
+    return this.rh(id).lastStartTransaction?.transactionId ?? this.rh(id).lastMeterValues?.transactionId;
   }
   /** Per-charger real hardware telemetry (one record per chargeBoxId). */
   rh(rawChargeBoxId) {
@@ -3578,7 +3582,21 @@ var Ocpp16Engine = class {
       case "MeterValues": {
         const mvConnectorId = Number(payload.connectorId ?? 0) || void 0;
         const mvTransactionId = payload.transactionId ? Number(payload.transactionId) : void 0;
+        if (isRealHardware && mvTransactionId && mvConnectorId) {
+          this.lastTransactionByConnector.set(`${chargeBoxId}:${mvConnectorId}`, mvTransactionId);
+        }
         let active = this.ctx.getActiveSession(chargeBoxId, mvConnectorId, mvTransactionId);
+        if (active && isRealHardware && mvTransactionId && active.transactionId !== mvTransactionId) {
+          active.transactionId = mvTransactionId;
+          const existingMeta = this.txMeta.get(mvTransactionId);
+          if (!existingMeta) {
+            this.txMeta.set(mvTransactionId, {
+              connectorId: mvConnectorId ?? active.connectorId,
+              meterStartWh: active.meterStartWh || 0,
+              replay: false
+            });
+          }
+        }
         let sampledVoltageV;
         let sampledCurrentA;
         let sampledPowerKw;
@@ -4880,8 +4898,43 @@ function finalizeAndSettleSession(session, reason, meterStopWh) {
   deleteActiveSession(session);
   return { session: finished, actualCost: cappedCost, refundedAmount };
 }
+async function sendVerifiedRemoteStop(stationId, connectorId, preferredTxId) {
+  const candidates = [];
+  const lastKnown = ocpp16Engine.getLastTransactionId(stationId, connectorId);
+  if (lastKnown !== void 0 && lastKnown > 0) candidates.push(lastKnown);
+  if (preferredTxId !== void 0 && preferredTxId > 0 && !candidates.includes(preferredTxId)) {
+    candidates.push(preferredTxId);
+  }
+  if (candidates.length === 0) candidates.push(1);
+  let deliveredAny = false;
+  let lastStatus;
+  let usedTxId = candidates[0];
+  for (const txId of candidates) {
+    usedTxId = txId;
+    try {
+      const cmd = await ocpp16Engine.dispatchCentralSystemCommand(
+        stationId,
+        "RemoteStopTransaction",
+        { transactionId: txId }
+      );
+      if (cmd.deliveredViaWebSocket) {
+        deliveredAny = true;
+        lastStatus = String(cmd.responsePayload?.status || "");
+        if (lastStatus === "Accepted") {
+          return { accepted: true, deliveredViaWebSocket: true, usedTxId: txId, status: "Accepted" };
+        }
+        console.warn(
+          `[OCPP RemoteStop] Charger ${stationId} returned status="${lastStatus}" for transactionId=${txId}; trying fallback if available.`
+        );
+      }
+    } catch (err) {
+      console.warn(`[OCPP RemoteStop] Dispatch error for tx=${txId}:`, err?.message || err);
+    }
+  }
+  return { accepted: false, deliveredViaWebSocket: deliveredAny, usedTxId, status: lastStatus };
+}
 function checkAndTriggerTargetAutoStop(session) {
-  if (!session || session.status !== "Charging" || session.autoStopTriggered) return;
+  if (!session || session.status !== "Charging") return;
   const hitKwhTarget = Boolean(
     session.targetKwh && session.targetKwh > 0 && session.kwhDelivered >= session.targetKwh
   );
@@ -4892,30 +4945,38 @@ function checkAndTriggerTargetAutoStop(session) {
     session.driverPhone && !session.isFleetSession && session.preauthHoldAmount > 0 && session.accruedCost >= session.preauthHoldAmount
   );
   if (!hitKwhTarget && !hitCostTarget && !hitHoldCeiling) return;
-  session.autoStopTriggered = true;
   const hasRealSocket = ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === session.stationId);
-  const txId = session.transactionId || ocpp16Engine.getLastTransactionId(session.stationId, session.connectorId) || 1;
+  if (session.autoStopTriggered) {
+    if (hasRealSocket && session.isRealHardware && session.elapsedSeconds % 6 === 0) {
+      void sendVerifiedRemoteStop(session.stationId, session.connectorId, session.transactionId);
+    }
+    return;
+  }
+  session.autoStopTriggered = true;
+  const txId = ocpp16Engine.getLastTransactionId(session.stationId, session.connectorId) || session.transactionId || 1;
   if (hasRealSocket) {
     console.log(
-      `[OCPP Auto-Stop] Target reached on ${session.stationId} Outlet ${session.connectorId} (${session.kwhDelivered} kWh / GH\u20B5 ${session.accruedCost}). Sending RemoteStopTransaction (tx=${txId}).`
+      `[OCPP Auto-Stop] Target reached on ${session.stationId} Outlet ${session.connectorId} (${session.kwhDelivered} kWh / GH\u20B5 ${session.accruedCost}). Sending verified RemoteStopTransaction (tx=${txId}).`
     );
-    ocpp16Engine.dispatchCentralSystemCommand(session.stationId, "RemoteStopTransaction", {
-      transactionId: txId
-    }).then((cmd) => {
-      if (!cmd.deliveredViaWebSocket) {
-        ocpp16Engine.queueRemoteStop(session.stationId, txId);
+    void sendVerifiedRemoteStop(session.stationId, session.connectorId, session.transactionId).then((res) => {
+      if (!res.accepted) {
+        ocpp16Engine.queueRemoteStop(session.stationId, res.usedTxId);
       }
-    }).catch((err) => {
-      console.warn("[OCPP Auto-Stop] RemoteStopTransaction dispatch warning:", err?.message || err);
-      ocpp16Engine.queueRemoteStop(session.stationId, txId);
     });
     const sessionIdSnap = session.sessionId;
-    setTimeout(() => {
+    const checkFallbackClose = () => {
       const stillOpen = findActiveSession({ sessionId: sessionIdSnap });
-      if (stillOpen) {
-        finalizeAndSettleSession(stillOpen, "Remote");
+      if (!stillOpen) return;
+      const anchor = REAL_METER_ANCHORS.get(sessionIdSnap);
+      const recentLivePower = anchor && Date.now() - anchor.atMs < 25e3 && stillOpen.currentPowerKw > 0.5;
+      if (recentLivePower) {
+        void sendVerifiedRemoteStop(stillOpen.stationId, stillOpen.connectorId, stillOpen.transactionId);
+        setTimeout(checkFallbackClose, 1e4);
+        return;
       }
-    }, 8e3);
+      finalizeAndSettleSession(stillOpen, "Remote");
+    };
+    setTimeout(checkFallbackClose, 25e3);
   } else if (session.isRealHardware) {
     ocpp16Engine.queueRemoteStop(session.stationId, txId);
     finalizeAndSettleSession(session, "Remote");
@@ -6512,20 +6573,20 @@ app.post(["/api/ocpp/remote-stop", "/api/charge/stop"], async (req, res) => {
   const hasRealSocket = Boolean(
     station && ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === station.stationId)
   );
-  const stopTxId = activeMatch.transactionId || (station ? ocpp16Engine.getLastTransactionId(station.stationId, activeMatch.connectorId) : void 0) || 1;
+  const stopTxId = (station ? ocpp16Engine.getLastTransactionId(station.stationId, activeMatch.connectorId) : void 0) || activeMatch.transactionId || 1;
+  let stopAccepted = false;
   if (hasRealSocket && station) {
-    try {
-      const cmd = await ocpp16Engine.dispatchCentralSystemCommand(
-        station.stationId,
-        "RemoteStopTransaction",
-        { transactionId: stopTxId }
-      );
-      deliveredViaWebSocket = cmd.deliveredViaWebSocket;
-    } catch (err) {
-      console.warn("[OCPP RemoteStop] WebSocket dispatch warning:", err?.message || err);
+    const stopRes = await sendVerifiedRemoteStop(
+      station.stationId,
+      activeMatch.connectorId,
+      activeMatch.transactionId
+    );
+    deliveredViaWebSocket = stopRes.deliveredViaWebSocket;
+    stopAccepted = stopRes.accepted;
+    if (!stopAccepted) {
+      ocpp16Engine.queueRemoteStop(station.stationId, stopRes.usedTxId);
     }
-  }
-  if (!deliveredViaWebSocket && station && activeMatch.isRealHardware) {
+  } else if (station && activeMatch.isRealHardware) {
     ocpp16Engine.queueRemoteStop(station.stationId, stopTxId);
   }
   const settled = finalizeAndSettleSession(activeMatch, stopReason);

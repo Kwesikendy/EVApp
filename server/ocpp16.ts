@@ -541,11 +541,15 @@ export class Ocpp16Engine {
     if (connectorId !== undefined) {
       const exact = this.lastTransactionByConnector.get(`${id}:${connectorId}`);
       if (exact) return exact;
+      const lastMv = this.rh(id).lastMeterValues;
+      if (lastMv && lastMv.connectorId === connectorId && lastMv.transactionId) {
+        return lastMv.transactionId;
+      }
     }
     for (const [k, v] of this.lastTransactionByConnector.entries()) {
       if (k.startsWith(`${id}:`)) return v;
     }
-    return this.rh(id).lastStartTransaction?.transactionId;
+    return this.rh(id).lastStartTransaction?.transactionId ?? this.rh(id).lastMeterValues?.transactionId;
   }
 
   /** Per-charger real hardware telemetry (one record per chargeBoxId). */
@@ -1055,7 +1059,21 @@ export class Ocpp16Engine {
       case 'MeterValues': {
         const mvConnectorId = Number(payload.connectorId ?? 0) || undefined;
         const mvTransactionId = payload.transactionId ? Number(payload.transactionId) : undefined;
+        if (isRealHardware && mvTransactionId && mvConnectorId) {
+          this.lastTransactionByConnector.set(`${chargeBoxId}:${mvConnectorId}`, mvTransactionId);
+        }
         let active = this.ctx.getActiveSession(chargeBoxId, mvConnectorId, mvTransactionId);
+        if (active && isRealHardware && mvTransactionId && active.transactionId !== mvTransactionId) {
+          active.transactionId = mvTransactionId;
+          const existingMeta = this.txMeta.get(mvTransactionId);
+          if (!existingMeta) {
+            this.txMeta.set(mvTransactionId, {
+              connectorId: mvConnectorId ?? active.connectorId,
+              meterStartWh: active.meterStartWh || 0,
+              replay: false,
+            });
+          }
+        }
         let sampledVoltageV: number | undefined;
         let sampledCurrentA: number | undefined;
         let sampledPowerKw: number | undefined;

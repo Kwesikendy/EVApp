@@ -1,5 +1,5 @@
-// Wilpower cache v25 - smooth 1s live charging progress calibrated to DC meter + orphaned escrow auto-refund on fault.
-const CACHE_NAME = 'wilpower-pwa-v25';
+// Wilpower cache v26 - verified RemoteStopTransaction (Accepted check + retry) and live-power session lock.
+const CACHE_NAME = 'wilpower-pwa-v26';
 
 const STATIC_ASSETS = [
   '/',
