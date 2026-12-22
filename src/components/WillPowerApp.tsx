@@ -171,6 +171,7 @@ interface ActiveSession {
   preauthHoldAmount: number;
   targetKwh?: number;
   targetCostGhs?: number;
+  isFleetSession?: boolean;
   isRealHardware?: boolean;
   status: string;
 }
@@ -616,29 +617,70 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
     };
   }, [driver?.phoneNumber]);
 
-  // Smooth 1-second live progress tick between server polls so kWh, GH₵ cost, and % glide 1% -> 2% -> 3%
+  // Smooth 1-second live progress tick between server polls so kWh, GH₵ cost, SoC ring, and Time Left glide smoothly
+  const lastAutoFocusedSessionIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      activeSession &&
+      activeSession.status === 'Charging' &&
+      driver?.phoneNumber &&
+      activeSession.driverPhone &&
+      normalizePhone(activeSession.driverPhone) === normalizePhone(driver.phoneNumber) &&
+      lastAutoFocusedSessionIdRef.current !== activeSession.sessionId
+    ) {
+      lastAutoFocusedSessionIdRef.current = activeSession.sessionId;
+      setView('charging');
+    }
+  }, [activeSession?.sessionId, activeSession?.status, activeSession?.driverPhone, driver?.phoneNumber]);
+
   useEffect(() => {
     if (!activeSession || activeSession.status !== 'Charging') return;
+    const batteryKwh = Number(driver?.registeredVehicles?.[0]?.batteryCapacityKwh || 65);
     const tick = window.setInterval(() => {
       setActiveSession((prev) => {
         if (!prev || prev.status !== 'Charging') return prev;
         const rate = prev.tariffPerKwh || 5.0;
         let nextKwh = prev.kwhDelivered;
+        let nextSoc = prev.currentSocPercent || 0;
         if (prev.currentPowerKw > 0.5) {
           const added = prev.currentPowerKw / 3600;
           const candidate = Number((prev.kwhDelivered + added).toFixed(3));
           nextKwh = prev.targetKwh && prev.targetKwh > 0 ? Math.min(prev.targetKwh, candidate) : candidate;
+          if (nextSoc > 0 && nextSoc < 100) {
+            nextSoc = Math.min(100, Number((nextSoc + (added / batteryKwh) * 100).toFixed(2)));
+          }
+        }
+        const nextCost = Number((nextKwh * rate).toFixed(2));
+        let nextRemaining = prev.remainingMinutes;
+        if (prev.currentPowerKw > 0.5) {
+          let batteryRemKwh = Infinity;
+          if (nextSoc > 0) {
+            batteryRemKwh = Math.max(0, ((100 - nextSoc) / 100) * batteryKwh);
+          }
+          let walletRemKwh = Infinity;
+          if (!prev.isFleetSession && prev.preauthHoldAmount > 0) {
+            walletRemKwh = Math.max(0, prev.preauthHoldAmount - nextCost) / rate;
+          }
+          const remKwh =
+            prev.targetKwh && prev.targetKwh > 0
+              ? Math.max(0, prev.targetKwh - nextKwh)
+              : Math.min(batteryRemKwh, walletRemKwh);
+          if (Number.isFinite(remKwh)) {
+            nextRemaining = remKwh <= 0.05 ? 1 : Math.max(1, Math.round((remKwh / prev.currentPowerKw) * 60));
+          }
         }
         return {
           ...prev,
           elapsedSeconds: prev.elapsedSeconds + 1,
           kwhDelivered: nextKwh,
-          accruedCost: Number((nextKwh * rate).toFixed(2)),
+          currentSocPercent: nextSoc,
+          accruedCost: nextCost,
+          remainingMinutes: nextRemaining,
         };
       });
     }, 1000);
     return () => window.clearInterval(tick);
-  }, [activeSession?.sessionId, activeSession?.status]);
+  }, [activeSession?.sessionId, activeSession?.status, driver?.registeredVehicles]);
 
   useEffect(() => {
     if (!driver) return;
@@ -1894,18 +1936,15 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   (s) => s.stationId === activeSession.stationId || s.id === activeSession.stationId
                 ) || selectedStation
               : null;
+            const showLiveChargingStage = Boolean(activeSession && isActiveSessionOwner);
             return (
-            <section className="wp-page">
-              <div className="wp-page-header">
-                <div>
-                  <h1>{activeSession ? 'Charging in progress.' : 'Charging stations.'}</h1>
-                  <p>
-                    {activeSession
-                      ? `Active session on ${activeStationObj?.name || 'Wilpower Station 1'} (${activeSession.connectorLabel || `Outlet ${activeSession.connectorId}`}).`
-                      : 'Choose Wilpower Station 1 or Wilpower Station 2, or scan a charger QR code.'}
-                  </p>
-                </div>
-                {!activeSession && (
+            <section className={`wp-page ${showLiveChargingStage ? 'wp-page-studio-live' : ''}`}>
+              {!showLiveChargingStage && (
+                <div className="wp-page-header">
+                  <div>
+                    <h1>Charging stations.</h1>
+                    <p>Choose Wilpower Station 1 or Wilpower Station 2, or scan a charger QR code.</p>
+                  </div>
                   <div className="wp-page-header-side">
                     <button
                       type="button"
@@ -1919,196 +1958,191 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                       <span>Scan Charger QR</span>
                     </button>
                   </div>
-                )}
-              </div>
+                </div>
+              )}
 
-              {activeSession ? (
-                <>
-                  {/* 2-Station Strip showing both stations and which one is currently in use */}
-                  <div className="wp-charge-station-strip">
-                    {stations.map((st, idx) => {
-                      const isInUse =
-                        st.stationId === activeSession.stationId || st.id === activeSession.stationId;
-                      return (
-                        <div
-                          key={st.id}
-                          className={`wp-charge-station-pill ${isInUse ? 'is-using' : ''}`}
-                        >
-                          <div className="wp-charge-station-pill-top">
-                            <strong>Wilpower Station {idx + 1}</strong>
-                            {isInUse ? (
-                              <span className="wp-live-badge">
-                                <span className="wp-status-dot" />
-                                IN USE · {activeSession.connectorLabel || `Outlet ${activeSession.connectorId}`}
-                              </span>
-                            ) : (
-                              <span className={`wp-maphome-status ${st.isOnline ? 'is-online' : 'is-offline'}`}>
-                                <i />
-                                {st.isOnline ? 'Online' : 'Offline'}
-                              </span>
-                            )}
-                          </div>
-                          <small>
-                            {st.name} · {st.connectors.length > 1 ? `${st.connectors.length} Outlets` : '1 Outlet'}
-                          </small>
+              {showLiveChargingStage && activeSession ? (
+                (() => {
+                  const batteryKwh = Number(driver?.registeredVehicles?.[0]?.batteryCapacityKwh || 65);
+                  const rawSoc = Number(activeSession.currentSocPercent || 0);
+                  const hasRealSoc = rawSoc > 0;
+                  // Smoothly close the circle from 0% to 100% as battery approaches full
+                  const fallbackPct =
+                    activeSession.targetKwh && activeSession.targetKwh > 0
+                      ? (activeSession.kwhDelivered / activeSession.targetKwh) * 100
+                      : activeSession.preauthHoldAmount > 0
+                        ? Math.max(
+                            (activeSession.kwhDelivered / batteryKwh) * 100,
+                            (activeSession.accruedCost / activeSession.preauthHoldAmount) * 100
+                          )
+                        : (activeSession.kwhDelivered / batteryKwh) * 100;
+                  const exactRingPct = Math.min(100, Math.max(0, hasRealSoc ? rawSoc : fallbackPct));
+                  const displayPct = Math.round(exactRingPct);
+                  // Keep a small visible lead arc (3%) once charging begins so the ring immediately looks alive
+                  const visualArcPct =
+                    exactRingPct > 0 ? Math.max(3, exactRingPct) : activeSession.currentPowerKw > 0.5 ? 3 : 2;
+                  const radius = 108;
+                  const circumference = 2 * Math.PI * radius;
+                  const dashOffset = circumference * (1 - visualArcPct / 100);
+
+                  const primaryCar = driver?.registeredVehicles?.[0];
+                  const hasNamedCar = Boolean(
+                    primaryCar &&
+                      ((primaryCar.make && primaryCar.make !== 'EV') ||
+                        (primaryCar.model && primaryCar.model !== 'Vehicle'))
+                  );
+                  const carTitle = hasNamedCar
+                    ? `${primaryCar?.make || ''} ${primaryCar?.model || ''}`.trim()
+                    : activeStationObj?.name || 'Wilpower Station 1';
+                  const carSubtitle = hasNamedCar
+                    ? `${activeStationObj?.name || 'Wilpower Station 1'} · ${activeSession.connectorLabel || `Outlet ${activeSession.connectorId}`}`
+                    : `${activeSession.connectorLabel || `Outlet ${activeSession.connectorId}`} · Opoku Bandoh Plaza`;
+
+                  return (
+                    <div className="wp-studio-charge">
+                      <div className="wp-studio-charge-head">
+                        <h2>{carTitle}</h2>
+                        <p>{carSubtitle}</p>
+                        <div className="wp-studio-charge-price">
+                          <span>Price:</span>{' '}
+                          <strong>{formatGhs(activeSession.accruedCost)}</strong>
                         </div>
-                      );
-                    })}
-                  </div>
-
-                  {(() => {
-                    const socPct = Math.round(activeSession.currentSocPercent || 0);
-                    const ringPct = Math.min(
-                      100,
-                      Math.max(
-                        6,
-                        socPct > 0
-                          ? socPct
-                          : activeSession.preauthHoldAmount > 0
-                            ? Math.round((activeSession.accruedCost / activeSession.preauthHoldAmount) * 100)
-                            : 18
-                      )
-                    );
-                    const radius = 104;
-                    const circumference = 2 * Math.PI * radius;
-                    const dashOffset = circumference * (1 - ringPct / 100);
-                    const elapsedMins = Math.max(1, Math.floor((activeSession.elapsedSeconds || 0) / 60));
-                    const primaryCar = driver?.registeredVehicles?.[0];
-                    const carTitle = primaryCar
-                      ? `${primaryCar.make || ''} ${primaryCar.model || ''}`.trim() || activeStationObj?.name || 'Wilpower Station 1'
-                      : activeStationObj?.name || 'Wilpower Station 1';
-
-                    return (
-                      <div className="wp-studio-charge">
-                        <div className="wp-studio-charge-head">
-                          <h2>{carTitle}</h2>
-                          <p>
-                            {activeStationObj?.name || 'Wilpower Station 1'} · {activeSession.connectorLabel || `Outlet ${activeSession.connectorId}`}
-                          </p>
-                          <div className="wp-studio-charge-price">
-                            <span>Price:</span>{' '}
-                            <strong>{formatGhs(activeSession.accruedCost)}</strong>
-                          </div>
-                          <small className="wp-studio-wallet-sub">
-                            Wallet left: {formatGhs(liveWalletBalance)} · {activeSession.kwhDelivered.toFixed(2)} kWh added
-                          </small>
-                        </div>
-
-                        {(!backendOnline || (activeStationObj && !activeStationObj.isOnline)) ? (
-                          <div className="wp-studio-notice is-warn">
-                            <span>Reconnecting to charger... Your session is active and you can stop anytime.</span>
-                          </div>
-                        ) : activeSession.currentPowerKw <= 0 && (
-                          <div className="wp-studio-notice">
-                            <span>Connected to charger. Waiting for your car to draw power...</span>
-                          </div>
-                        )}
-
-                        <div className="wp-studio-ring-wrap" aria-label={`Charging progress ${ringPct} percent`}>
-                          <svg className="wp-studio-ring-svg" viewBox="0 0 240 240">
-                            <circle
-                              cx="120"
-                              cy="120"
-                              r={radius + 10}
-                              fill="none"
-                              className="wp-studio-ring-dashed"
-                              strokeWidth="1.5"
-                              strokeDasharray="3 5"
-                            />
-                            <circle
-                              cx="120"
-                              cy="120"
-                              r={radius}
-                              fill="none"
-                              className="wp-studio-ring-track"
-                              strokeWidth="11"
-                            />
-                            <circle
-                              cx="120"
-                              cy="120"
-                              r={radius}
-                              fill="none"
-                              className="wp-studio-ring-progress"
-                              strokeWidth="11"
-                              strokeLinecap="round"
-                              strokeDasharray={circumference}
-                              strokeDashoffset={dashOffset}
-                              transform="rotate(-90 120 120)"
-                            />
-                          </svg>
-                          <img
-                            src="/willpower/ev-topdown-white.jpg"
-                            alt="Charging vehicle"
-                            className="wp-studio-car-topdown"
-                          />
-                        </div>
-
-                        <div className="wp-studio-charge-status">
-                          <strong>
-                            {socPct > 0
-                              ? `Charging ${socPct}%`
-                              : `Charging · ${activeSession.kwhDelivered.toFixed(2)} kWh`}
-                          </strong>
-                          {socPct > 0 && <span>{activeSession.kwhDelivered.toFixed(2)} kWh added</span>}
-                        </div>
-
-                        <div className="wp-studio-telemetry-card">
-                          <div>
-                            <span>Charging Rate</span>
-                            <strong>
-                              {activeSession.currentPowerKw.toFixed(1)} <small>kW</small>
-                            </strong>
-                          </div>
-                          <i className="wp-studio-telemetry-divider" />
-                          <div>
-                            <span>Time Left</span>
-                            <strong>
-                              {activeSession.remainingMinutes && activeSession.remainingMinutes > 0 ? (
-                                activeSession.remainingMinutes < 60 ? (
-                                  <>
-                                    {activeSession.remainingMinutes}{' '}
-                                    <small>{activeSession.remainingMinutes === 1 ? 'min' : 'mins'}</small>
-                                  </>
-                                ) : (
-                                  <>
-                                    {Math.floor(activeSession.remainingMinutes / 60)}
-                                    <small>h</small> {activeSession.remainingMinutes % 60}
-                                    <small>m</small>
-                                  </>
-                                )
-                              ) : (
-                                <small>Calculating...</small>
-                              )}
-                            </strong>
-                          </div>
-                        </div>
-
-                        {isActiveSessionOwner && (
-                          <>
-                            <button
-                              type="button"
-                              className="wp-studio-cta wp-studio-stop-cta"
-                              disabled={stopBusy}
-                              onClick={() => stopCharging()}
-                            >
-                              {stopBusy ? 'Stopping Charger...' : 'Stop Charging'}
-                            </button>
-
-                            <button
-                              type="button"
-                              className="wp-studio-unlock-link"
-                              disabled={stopBusy}
-                              onClick={() => unlockOutletConnector(activeSession.stationId, activeSession.connectorId)}
-                            >
-                              <Unlock size={14} />
-                              <span>Unlock Cable</span>
-                            </button>
-                          </>
-                        )}
+                        <small className="wp-studio-wallet-sub">
+                          Wallet left: {formatGhs(liveWalletBalance)} · {activeSession.kwhDelivered.toFixed(2)} kWh added
+                        </small>
                       </div>
-                    );
-                  })()}
-                </>
+
+                      {(!backendOnline || (activeStationObj && !activeStationObj.isOnline)) ? (
+                        <div className="wp-studio-notice is-warn">
+                          <span>Reconnecting to charger... Your session is active and you can stop anytime.</span>
+                        </div>
+                      ) : activeSession.currentPowerKw <= 0.5 && (
+                        <div className="wp-studio-notice">
+                          <span>Connected to charger. Waiting for your car to draw power...</span>
+                        </div>
+                      )}
+
+                      <div
+                        className="wp-studio-ring-wrap"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={displayPct}
+                        aria-label={`Charging ${displayPct} percent`}
+                      >
+                        <svg className="wp-studio-ring-svg" viewBox="0 0 280 280">
+                          <circle
+                            cx="140"
+                            cy="140"
+                            r={radius + 18}
+                            fill="none"
+                            className="wp-studio-ring-dashed"
+                            strokeWidth="1.6"
+                            strokeDasharray="2 4.5"
+                            strokeLinecap="round"
+                          />
+                          <circle
+                            cx="140"
+                            cy="140"
+                            r={radius}
+                            fill="none"
+                            className="wp-studio-ring-track"
+                            strokeWidth="14"
+                          />
+                          <circle
+                            cx="140"
+                            cy="140"
+                            r={radius}
+                            fill="none"
+                            className="wp-studio-ring-progress"
+                            strokeWidth="14"
+                            strokeLinecap="round"
+                            strokeDasharray={circumference}
+                            strokeDashoffset={dashOffset}
+                            transform="rotate(-90 140 140)"
+                          />
+                          <circle
+                            cx="140"
+                            cy="140"
+                            r={radius - 18}
+                            fill="none"
+                            className="wp-studio-ring-dashed"
+                            strokeWidth="1.6"
+                            strokeDasharray="2 4.5"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                        <img
+                          src="/willpower/ev-topdown-white.jpg"
+                          alt="Charging vehicle"
+                          className="wp-studio-car-topdown"
+                        />
+                      </div>
+
+                      <div className="wp-studio-charge-status">
+                        <strong>
+                          {displayPct > 0
+                            ? `Charging ${displayPct}%`
+                            : activeSession.kwhDelivered > 0
+                              ? `Charging · ${activeSession.kwhDelivered.toFixed(2)} kWh`
+                              : 'Starting Charge...'}
+                        </strong>
+                      </div>
+
+                      <div className="wp-studio-telemetry-card">
+                        <div>
+                          <span>Charging Rate</span>
+                          <strong>
+                            {activeSession.currentPowerKw.toFixed(1)} <small>kW</small>
+                          </strong>
+                        </div>
+                        <i className="wp-studio-telemetry-divider" />
+                        <div>
+                          <span>Time Left</span>
+                          <strong>
+                            {displayPct >= 100 ? (
+                              <>Full</>
+                            ) : activeSession.remainingMinutes && activeSession.remainingMinutes > 0 ? (
+                              activeSession.remainingMinutes < 60 ? (
+                                <>
+                                  {activeSession.remainingMinutes}{' '}
+                                  <small>{activeSession.remainingMinutes === 1 ? 'min' : 'mins'}</small>
+                                </>
+                              ) : (
+                                <>
+                                  {Math.floor(activeSession.remainingMinutes / 60)}
+                                  <small>h</small> {activeSession.remainingMinutes % 60}
+                                  <small>m</small>
+                                </>
+                              )
+                            ) : (
+                              <small>Calculating...</small>
+                            )}
+                          </strong>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="wp-studio-cta wp-studio-stop-cta"
+                        disabled={stopBusy}
+                        onClick={() => stopCharging()}
+                      >
+                        {stopBusy ? 'Stopping Charger...' : 'Stop Charging'}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="wp-studio-unlock-link"
+                        disabled={stopBusy}
+                        onClick={() => unlockOutletConnector(activeSession.stationId, activeSession.connectorId)}
+                      >
+                        <Unlock size={14} />
+                        <span>Unlock Cable</span>
+                      </button>
+                    </div>
+                  );
+                })()
               ) : (
                 <div className="wp-charge-stations-grid">
                   {stations.map((st, idx) => {
@@ -2256,8 +2290,8 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 </div>
               )}
 
-              {/* Driver Charging History & Total kWh Summary */}
-              {(() => {
+              {/* Driver Charging History & Total kWh Summary (hidden during active full-screen charging) */}
+              {!showLiveChargingStage && (() => {
                 const chargingHistory = (wallet.transactions || []).filter(
                   (tx) =>
                     tx.type === 'CHARGE_SETTLEMENT' &&

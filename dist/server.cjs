@@ -5028,7 +5028,7 @@ function computeSessionEtaMinutes(session) {
   const batteryKwh = Number(profile?.registeredVehicles?.[0]?.batteryCapacityKwh || 65);
   let batteryRemKwh = Infinity;
   if (session.currentSocPercent > 0) {
-    const targetSoc = session.currentSocPercent >= 85 ? 100 : Math.max(85, session.targetSocPercent || 85);
+    const targetSoc = 100;
     batteryRemKwh = Math.max(0, (targetSoc - session.currentSocPercent) / 100 * batteryKwh);
   }
   let walletRemKwh = Infinity;
@@ -5395,7 +5395,11 @@ var ocpp16Engine = new Ocpp16Engine({
     }
   },
   onMeterValuesUpdate: (session) => {
-    REAL_METER_ANCHORS.set(session.sessionId, { kwh: session.kwhDelivered, atMs: Date.now() });
+    REAL_METER_ANCHORS.set(session.sessionId, {
+      kwh: session.kwhDelivered,
+      soc: session.currentSocPercent || 0,
+      atMs: Date.now()
+    });
     session.remainingMinutes = computeSessionEtaMinutes(session);
     persistActiveSession(session, Array.from(ACTIVE_SESSIONS.values()), false);
     checkAndTriggerTargetAutoStop(session);
@@ -5597,11 +5601,20 @@ setInterval(() => {
       const anchor = REAL_METER_ANCHORS.get(session.sessionId);
       const baseKwh = anchor ? anchor.kwh : session.kwhDelivered;
       const secsSinceAnchor = anchor ? Math.min(12, Math.max(0, (Date.now() - anchor.atMs) / 1e3)) : 1;
-      const estimatedKwh = Number((baseKwh + session.currentPowerKw * secsSinceAnchor / 3600).toFixed(3));
+      const addedSinceAnchor = session.currentPowerKw * secsSinceAnchor / 3600;
+      const estimatedKwh = Number((baseKwh + addedSinceAnchor).toFixed(3));
       const boundedKwh = session.targetKwh ? Math.min(session.targetKwh, estimatedKwh) : estimatedKwh;
       if (boundedKwh > session.kwhDelivered) {
         session.kwhDelivered = boundedKwh;
         session.accruedCost = Number((session.kwhDelivered * rate).toFixed(2));
+      }
+      if (anchor && anchor.soc > 0 && anchor.soc < 100) {
+        const driverProf = session.driverPhone ? getUserProfile(session.driverPhone) : void 0;
+        const batteryKwh = Number(driverProf?.registeredVehicles?.[0]?.batteryCapacityKwh || 65);
+        const estimatedSoc = Math.min(100, Number((anchor.soc + addedSinceAnchor / batteryKwh * 100).toFixed(2)));
+        if (estimatedSoc > session.currentSocPercent) {
+          session.currentSocPercent = estimatedSoc;
+        }
       }
     }
     session.remainingMinutes = computeSessionEtaMinutes(session);

@@ -442,14 +442,14 @@ function computeSessionEtaMinutes(session: ActiveTelemetrySession): number {
     return remKwh <= 0.05 ? 1 : Math.max(1, Math.round((remKwh / powerKw) * 60));
   }
 
-  // Pay-as-you-go: estimate using whichever arrives first — battery target (85% or 100%) OR wallet balance limit
+  // Pay-as-you-go: estimate time left to reach 100% full battery (or wallet balance limit if sooner)
   const rate = session.tariffPerKwh || 5.0;
   const profile = session.driverPhone ? getUserProfile(session.driverPhone) : undefined;
   const batteryKwh = Number(profile?.registeredVehicles?.[0]?.batteryCapacityKwh || 65);
 
   let batteryRemKwh = Infinity;
   if (session.currentSocPercent > 0) {
-    const targetSoc = session.currentSocPercent >= 85 ? 100 : Math.max(85, session.targetSocPercent || 85);
+    const targetSoc = 100;
     batteryRemKwh = Math.max(0, ((targetSoc - session.currentSocPercent) / 100) * batteryKwh);
   }
 
@@ -828,7 +828,7 @@ const OCPP_LOGS: OcppMessage[] = [
 let SIMULATION_SPEED = 1;
 
 // Tracks the latest real hardware MeterValues anchor per active session for smooth 1s interpolation
-const REAL_METER_ANCHORS = new Map<string, { kwh: number; atMs: number }>();
+const REAL_METER_ANCHORS = new Map<string, { kwh: number; soc: number; atMs: number }>();
 // Tracks any user whose heldEscrow > 0 has no active session, so orphaned holds auto-refund cleanly
 const ORPHAN_HOLD_FIRST_SEEN = new Map<string, number>();
 
@@ -890,7 +890,11 @@ const ocpp16Engine = new Ocpp16Engine({
     }
   },
   onMeterValuesUpdate: (session) => {
-    REAL_METER_ANCHORS.set(session.sessionId, { kwh: session.kwhDelivered, atMs: Date.now() });
+    REAL_METER_ANCHORS.set(session.sessionId, {
+      kwh: session.kwhDelivered,
+      soc: session.currentSocPercent || 0,
+      atMs: Date.now(),
+    });
     session.remainingMinutes = computeSessionEtaMinutes(session);
     persistActiveSession(session, Array.from(ACTIVE_SESSIONS.values()), false);
     checkAndTriggerTargetAutoStop(session);
@@ -1123,11 +1127,20 @@ setInterval(() => {
       const anchor = REAL_METER_ANCHORS.get(session.sessionId);
       const baseKwh = anchor ? anchor.kwh : session.kwhDelivered;
       const secsSinceAnchor = anchor ? Math.min(12, Math.max(0, (Date.now() - anchor.atMs) / 1000)) : 1;
-      const estimatedKwh = Number((baseKwh + (session.currentPowerKw * secsSinceAnchor) / 3600).toFixed(3));
+      const addedSinceAnchor = (session.currentPowerKw * secsSinceAnchor) / 3600;
+      const estimatedKwh = Number((baseKwh + addedSinceAnchor).toFixed(3));
       const boundedKwh = session.targetKwh ? Math.min(session.targetKwh, estimatedKwh) : estimatedKwh;
       if (boundedKwh > session.kwhDelivered) {
         session.kwhDelivered = boundedKwh;
         session.accruedCost = Number((session.kwhDelivered * rate).toFixed(2));
+      }
+      if (anchor && anchor.soc > 0 && anchor.soc < 100) {
+        const driverProf = session.driverPhone ? getUserProfile(session.driverPhone) : undefined;
+        const batteryKwh = Number(driverProf?.registeredVehicles?.[0]?.batteryCapacityKwh || 65);
+        const estimatedSoc = Math.min(100, Number((anchor.soc + (addedSinceAnchor / batteryKwh) * 100).toFixed(2)));
+        if (estimatedSoc > session.currentSocPercent) {
+          session.currentSocPercent = estimatedSoc;
+        }
       }
     }
 

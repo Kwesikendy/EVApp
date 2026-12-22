@@ -1,5 +1,5 @@
-// Wilpower cache v33 - display Time Left instead of Time Elapsed on live Charging screen telemetry card.
-const CACHE_NAME = 'wilpower-pwa-v33';
+// Wilpower cache v34 - full-screen Studio Active Charging cockpit with double-dotted closing progress ring and live Time Left to 100% full.
+const CACHE_NAME = 'wilpower-pwa-v34';
 
 const STATIC_ASSETS = [
   '/',
