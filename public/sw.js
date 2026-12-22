@@ -1,5 +1,5 @@
-// Wilpower cache v32 - strict owner-only /api/session/active isolation and Stop button visibility guard across all views.
-const CACHE_NAME = 'wilpower-pwa-v32';
+// Wilpower cache v33 - display Time Left instead of Time Elapsed on live Charging screen telemetry card.
+const CACHE_NAME = 'wilpower-pwa-v33';
 
 const STATIC_ASSETS = [
   '/',

@@ -2049,7 +2049,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                               ? `Charging ${socPct}%`
                               : `Charging · ${activeSession.kwhDelivered.toFixed(2)} kWh`}
                           </strong>
-                          <span>{formatEta(activeSession.remainingMinutes)}</span>
+                          {socPct > 0 && <span>{activeSession.kwhDelivered.toFixed(2)} kWh added</span>}
                         </div>
 
                         <div className="wp-studio-telemetry-card">
@@ -2061,9 +2061,24 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                           </div>
                           <i className="wp-studio-telemetry-divider" />
                           <div>
-                            <span>Time Elapsed</span>
+                            <span>Time Left</span>
                             <strong>
-                              {elapsedMins} <small>{elapsedMins === 1 ? 'min' : 'mins'}</small>
+                              {activeSession.remainingMinutes && activeSession.remainingMinutes > 0 ? (
+                                activeSession.remainingMinutes < 60 ? (
+                                  <>
+                                    {activeSession.remainingMinutes}{' '}
+                                    <small>{activeSession.remainingMinutes === 1 ? 'min' : 'mins'}</small>
+                                  </>
+                                ) : (
+                                  <>
+                                    {Math.floor(activeSession.remainingMinutes / 60)}
+                                    <small>h</small> {activeSession.remainingMinutes % 60}
+                                    <small>m</small>
+                                  </>
+                                )
+                              ) : (
+                                <small>Calculating...</small>
+                              )}
                             </strong>
                           </div>
                         </div>
