@@ -2205,6 +2205,7 @@ app.get('/api/fleet', (_req, res) => {
 // Active Session (scoped to requesting driver when phoneNumber is provided, plus all active sessions)
 app.get('/api/session/active', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
+  const isAdminCaller = Boolean(readAdminSession(req));
   const phone =
     typeof req.query.phoneNumber === 'string'
       ? req.query.phoneNumber.trim()
@@ -2217,10 +2218,13 @@ app.get('/api/session/active', (req, res) => {
     const norm = normalizeGhanaPhoneNumber(phone);
     driverSession =
       all.find((ses) => ses.driverPhone && normalizeGhanaPhoneNumber(ses.driverPhone) === norm) || null;
-  } else {
+  } else if (isAdminCaller) {
     driverSession = all[0] || null;
   }
-  res.json({ session: driverSession, sessions: all });
+  res.json({
+    session: driverSession,
+    sessions: isAdminCaller ? all : driverSession ? [driverSession] : [],
+  });
 });
 
 // ==========================================

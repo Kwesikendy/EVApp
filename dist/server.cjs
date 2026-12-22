@@ -6504,16 +6504,20 @@ app.get("/api/fleet", (_req, res) => {
 });
 app.get("/api/session/active", (req, res) => {
   res.setHeader("Cache-Control", "no-store");
+  const isAdminCaller = Boolean(readAdminSession(req));
   const phone = typeof req.query.phoneNumber === "string" ? req.query.phoneNumber.trim() : typeof req.query.phone === "string" ? req.query.phone.trim() : "";
   const all = Array.from(ACTIVE_SESSIONS.values());
   let driverSession = null;
   if (phone) {
     const norm = normalizeGhanaPhoneNumber(phone);
     driverSession = all.find((ses) => ses.driverPhone && normalizeGhanaPhoneNumber(ses.driverPhone) === norm) || null;
-  } else {
+  } else if (isAdminCaller) {
     driverSession = all[0] || null;
   }
-  res.json({ session: driverSession, sessions: all });
+  res.json({
+    session: driverSession,
+    sessions: isAdminCaller ? all : driverSession ? [driverSession] : []
+  });
 });
 app.get("/api/ocpp/status", (req, res) => {
   res.json(ocpp16Engine.getStatusSnapshot(req.get("host"), typeof req.query.chargeBoxId === "string" ? req.query.chargeBoxId : void 0));

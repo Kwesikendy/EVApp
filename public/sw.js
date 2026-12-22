@@ -1,5 +1,5 @@
-// Wilpower cache v31 - Studio Daylight 3-screen EV redesign (clean white canvas, side/top-down EV renders, dark/light bento cards, emerald charging ring).
-const CACHE_NAME = 'wilpower-pwa-v31';
+// Wilpower cache v32 - strict owner-only /api/session/active isolation and Stop button visibility guard across all views.
+const CACHE_NAME = 'wilpower-pwa-v32';
 
 const STATIC_ASSETS = [
   '/',

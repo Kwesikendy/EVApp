@@ -153,6 +153,7 @@ interface ActiveSession {
   connectorLabel?: string;
   connectorType?: string;
   idTag?: string;
+  driverPhone?: string;
   currentSocPercent: number;
   targetSocPercent: number;
   currentPowerKw: number;
@@ -431,7 +432,18 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       const raw = localStorage.getItem('wilpower_active_session_v1');
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      return parsed && parsed.sessionId && parsed.status === 'Charging' ? parsed : null;
+      const currentDriver = normalizeDriverSession(user || loadSavedDriver());
+      if (
+        !parsed ||
+        !parsed.sessionId ||
+        parsed.status !== 'Charging' ||
+        !parsed.driverPhone ||
+        !currentDriver.phoneNumber ||
+        normalizePhone(parsed.driverPhone) !== normalizePhone(currentDriver.phoneNumber)
+      ) {
+        return null;
+      }
+      return parsed;
     } catch {
       return null;
     }
@@ -980,6 +992,8 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
   function handleSignOut() {
     localStorage.removeItem(SESSION_KEY);
+    try { localStorage.removeItem(ACTIVE_SESSION_CACHE_KEY); } catch {}
+    setActiveSession(null);
     setDriver(null);
     setAuthStep('entry');
     setOtpInput('');
@@ -1560,6 +1574,13 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ocpp/1.6/${activeChargeBoxId}`
       : `ws://localhost:5173/ocpp/1.6/${activeChargeBoxId}`);
 
+  const isActiveSessionOwner = Boolean(
+    activeSession &&
+      driver?.phoneNumber &&
+      activeSession.driverPhone &&
+      normalizePhone(activeSession.driverPhone) === normalizePhone(driver.phoneNumber)
+  );
+
   const liveWalletBalance = activeSession
     ? Math.max(
         0,
@@ -2047,24 +2068,28 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          className="wp-studio-cta wp-studio-stop-cta"
-                          disabled={stopBusy}
-                          onClick={() => stopCharging()}
-                        >
-                          {stopBusy ? 'Stopping Charger...' : 'Stop Charging'}
-                        </button>
+                        {isActiveSessionOwner && (
+                          <>
+                            <button
+                              type="button"
+                              className="wp-studio-cta wp-studio-stop-cta"
+                              disabled={stopBusy}
+                              onClick={() => stopCharging()}
+                            >
+                              {stopBusy ? 'Stopping Charger...' : 'Stop Charging'}
+                            </button>
 
-                        <button
-                          type="button"
-                          className="wp-studio-unlock-link"
-                          disabled={stopBusy}
-                          onClick={() => unlockOutletConnector(activeSession.stationId, activeSession.connectorId)}
-                        >
-                          <Unlock size={14} />
-                          <span>Unlock Cable</span>
-                        </button>
+                            <button
+                              type="button"
+                              className="wp-studio-unlock-link"
+                              disabled={stopBusy}
+                              onClick={() => unlockOutletConnector(activeSession.stationId, activeSession.connectorId)}
+                            >
+                              <Unlock size={14} />
+                              <span>Unlock Cable</span>
+                            </button>
+                          </>
+                        )}
                       </div>
                     );
                   })()}
@@ -2140,7 +2165,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                               const gunLabel = c.label || `Outlet ${c.connectorId}`;
 
                               if (isCharging) {
-                                const canStopThisOutlet = Boolean(c.activeInfo?.isOwner);
+                                const canStopThisOutlet = Boolean(driver?.phoneNumber && c.activeInfo?.isOwner === true);
                                 const etaText = c.activeInfo?.estimatedMinutesRemaining
                                   ? formatEta(c.activeInfo.estimatedMinutesRemaining)
                                   : 'Charging in progress';
@@ -2392,7 +2417,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
         </main>
 
-        {activeSession && view !== 'charging' && (
+        {activeSession && isActiveSessionOwner && view !== 'charging' && (
           <div className="wp-floating-session-bar" role="status" aria-live="polite">
             <button
               type="button"
