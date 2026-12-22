@@ -27,7 +27,7 @@ const DATA_DIR = process.env.VERCEL
   ? path.join(os.homedir(), '.wilpower-data')
   : path.join(process.cwd(), 'data');
 const EVENTS_FILE = path.join(DATA_DIR, 'ocpp-events.json');
-const MAX_EVENTS = 500;
+const MAX_EVENTS = 200;
 
 let EVENTS: PersistentOcppEvent[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -42,17 +42,18 @@ function readDisk(): PersistentOcppEvent[] {
   }
 }
 
-function writeDisk(): void {
-  try {
-    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmp = `${EVENTS_FILE}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(EVENTS.slice(0, MAX_EVENTS), null, 2), 'utf-8');
-    fs.renameSync(tmp, EVENTS_FILE);
-  } catch {}
+function writeDiskAsync(): void {
+  const snapshot = JSON.stringify(EVENTS.slice(0, MAX_EVENTS));
+  const tmp = `${EVENTS_FILE}.tmp`;
+  void fs.promises
+    .mkdir(DATA_DIR, { recursive: true })
+    .then(() => fs.promises.writeFile(tmp, snapshot, 'utf-8'))
+    .then(() => fs.promises.rename(tmp, EVENTS_FILE))
+    .catch(() => {});
 }
 
 function flushToCloud(): void {
-  writeDisk();
+  writeDiskAsync();
   const { mysql, pg } = getLedgerSqlPools();
   const payload = JSON.stringify(EVENTS.slice(0, MAX_EVENTS));
   if (mysql) {
@@ -89,7 +90,7 @@ function scheduleFlush(immediate = false): void {
   flushTimer = setTimeout(() => {
     flushTimer = null;
     flushToCloud();
-  }, 4000);
+  }, 10000);
 }
 
 EVENTS = readDisk();
@@ -138,9 +139,10 @@ export function appendPersistentOcppEvent(
   event: PersistentOcppEvent,
   immediate = false
 ): void {
-  // Don't flood MySQL with pure outgoing Heartbeat replies; keep all incoming/important frames & all disconnect events
-  const isRoutineHeartbeatReply = event.action === 'Heartbeat' && event.direction === 'OUTGOING';
-  if (isRoutineHeartbeatReply) return;
+  // Keep high-frequency MeterValues & Heartbeat telemetry in memory only (OCPP_LOGS) so
+  // long charging sessions never flood MySQL or stall the Node event loop with ~800 KB writes.
+  // Persist ALL lifecycle, disconnect, transaction, command, status, and fault events permanently!
+  if (event.action === 'Heartbeat' || event.action === 'MeterValues') return;
 
   EVENTS.unshift(event);
   if (EVENTS.length > MAX_EVENTS) {

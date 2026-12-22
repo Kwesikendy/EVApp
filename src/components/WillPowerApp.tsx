@@ -543,18 +543,36 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
     }
   }, [theme]);
 
-  async function refreshPlatform(phoneNumber = driver?.phoneNumber || '') {
+  const refreshInFlightRef = useRef(false);
+  const consecutiveFetchErrorsRef = useRef(0);
+
+  async function refreshPlatform(phoneNumber = driver?.phoneNumber || '', force = false) {
+    if (refreshInFlightRef.current && !force) return;
+    refreshInFlightRef.current = true;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), 8000) : null;
     try {
+      const fetchOpts: RequestInit = controller
+        ? { cache: 'no-store', signal: controller.signal }
+        : { cache: 'no-store' };
       const [stationRes, walletRes, sessionRes] = await Promise.all([
-        fetch(`/api/stations?phoneNumber=${encodeURIComponent(phoneNumber)}`, { cache: 'no-store' }),
-        fetch(`/api/wallet?phoneNumber=${encodeURIComponent(phoneNumber)}`, { cache: 'no-store' }),
-        fetch(`/api/session/active?phoneNumber=${encodeURIComponent(phoneNumber)}`, { cache: 'no-store' }),
+        fetch(`/api/stations?phoneNumber=${encodeURIComponent(phoneNumber)}`, fetchOpts),
+        fetch(`/api/wallet?phoneNumber=${encodeURIComponent(phoneNumber)}`, fetchOpts),
+        fetch(`/api/session/active?phoneNumber=${encodeURIComponent(phoneNumber)}`, fetchOpts),
       ]);
 
+      let ownerOutletStillCharging = false;
       if (stationRes.ok) {
         const nextStations = await stationRes.json();
         if (Array.isArray(nextStations) && nextStations.length > 0) {
           setStations(nextStations);
+          ownerOutletStillCharging = nextStations.some((st: Station) =>
+            (st.connectors || []).some(
+              (c) =>
+                c.activeInfo?.isOwner === true &&
+                (c.status === 'Charging' || c.status === 'SuspendedEV' || c.status === 'SuspendedEVSE')
+            )
+          );
         }
       }
       if (walletRes.ok) {
@@ -571,14 +589,11 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
           try {
             localStorage.setItem(ACTIVE_SESSION_CACHE_KEY, JSON.stringify(nextSession.session));
           } catch {}
-        } else {
+        } else if (!ownerOutletStillCharging) {
           nullSessionMissesRef.current += 1;
-          if (nullSessionMissesRef.current >= 2) {
-            nullSessionMissesRef.current = 2;
-      setActiveSession(null);
-      try {
-        localStorage.removeItem(ACTIVE_SESSION_CACHE_KEY);
-      } catch {}
+          if (nullSessionMissesRef.current >= 3) {
+            nullSessionMissesRef.current = 3;
+            setActiveSession(null);
             try {
               localStorage.removeItem(ACTIVE_SESSION_CACHE_KEY);
             } catch {}
@@ -586,34 +601,82 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
         }
       }
 
+      consecutiveFetchErrorsRef.current = 0;
       setBackendOnline(true);
     } catch {
-      setBackendOnline(false);
+      consecutiveFetchErrorsRef.current += 1;
+      if (consecutiveFetchErrorsRef.current >= 2) {
+        setBackendOnline(false);
+      }
+    } finally {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      refreshInFlightRef.current = false;
     }
   }
 
   useEffect(() => {
-    refreshPlatform();
-    const interval = window.setInterval(() => refreshPlatform(), 3000);
+    const phone = driver?.phoneNumber || '';
+    refreshPlatform(phone, true);
+    const interval = window.setInterval(() => refreshPlatform(phone), 3500);
     let es: EventSource | null = null;
     let sseDebounce: number | null = null;
-    try {
-      const phone = driver?.phoneNumber || '';
-      es = new EventSource(`/api/live/stream?phoneNumber=${encodeURIComponent(phone)}`);
-      es.addEventListener('update', () => {
-        if (sseDebounce !== null) return;
-        sseDebounce = window.setTimeout(() => {
-          sseDebounce = null;
-          void refreshPlatform(phone);
-        }, 120);
-      });
-    } catch {
-      // Fallback to 3s polling if EventSource is unavailable
-    }
+    let sseReconnectTimer: number | null = null;
+    let disposed = false;
+
+    const connectSse = () => {
+      if (disposed) return;
+      if (es) {
+        try {
+          es.close();
+        } catch {}
+        es = null;
+      }
+      try {
+        es = new EventSource(`/api/live/stream?phoneNumber=${encodeURIComponent(phone)}`);
+        es.addEventListener('update', () => {
+          if (sseDebounce !== null) return;
+          sseDebounce = window.setTimeout(() => {
+            sseDebounce = null;
+            void refreshPlatform(phone);
+          }, 150);
+        });
+        es.onerror = () => {
+          if (disposed) return;
+          if (es && es.readyState === EventSource.CLOSED && sseReconnectTimer === null) {
+            sseReconnectTimer = window.setTimeout(() => {
+              sseReconnectTimer = null;
+              connectSse();
+            }, 3000);
+          }
+        };
+      } catch {
+        // Fallback to 3.5s polling if EventSource is unavailable
+      }
+    };
+
+    connectSse();
+
+    // Immediately re-sync & restore live stream whenever the driver unlocks their phone or returns to the app
+    const handleWakeup = () => {
+      if (document.visibilityState === 'hidden') return;
+      void refreshPlatform(phone, true);
+      if (!es || es.readyState === EventSource.CLOSED) {
+        connectSse();
+      }
+    };
+    window.addEventListener('focus', handleWakeup);
+    window.addEventListener('online', handleWakeup);
+    document.addEventListener('visibilitychange', handleWakeup);
+
     return () => {
+      disposed = true;
       window.clearInterval(interval);
       if (sseDebounce !== null) window.clearTimeout(sseDebounce);
+      if (sseReconnectTimer !== null) window.clearTimeout(sseReconnectTimer);
       if (es) es.close();
+      window.removeEventListener('focus', handleWakeup);
+      window.removeEventListener('online', handleWakeup);
+      document.removeEventListener('visibilitychange', handleWakeup);
     };
   }, [driver?.phoneNumber]);
 

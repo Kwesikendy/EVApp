@@ -394,6 +394,11 @@ export interface SocketLifecycleEvent {
 export interface Ocpp16EngineContext {
   onChargerTransactionEvent?: (event: ChargerTransactionEvent) => void;
   onSocketLifecycleEvent?: (event: SocketLifecycleEvent) => void;
+  lookupChargerTransaction?: (
+    stationId: string,
+    connectorId: number,
+    transactionId?: number
+  ) => { idTag?: string; meterStartWh?: number } | undefined;
   getStations: () => ChargingStation[];
   getActiveSession: (chargeBoxId?: string, connectorId?: number, transactionId?: number) => ActiveTelemetrySession | null;
   getAllActiveSessions?: () => ActiveTelemetrySession[];
@@ -636,10 +641,17 @@ export class Ocpp16Engine {
       if (!last) continue;
       const elapsed = Date.now() - new Date(last).getTime();
       if (elapsed <= timeoutMs) continue;
-      console.warn(`[OCPP Watchdog] Charger ${t.chargeBoxId} silent for ${Math.round(elapsed / 1000)}s (> ${Math.round(timeoutMs / 1000)}s). Marking offline.`);
+      console.warn(`[OCPP Watchdog] Charger ${t.chargeBoxId} silent for ${Math.round(elapsed / 1000)}s (> ${Math.round(timeoutMs / 1000)}s). Cleaning up dead socket & marking offline.`);
       t.hasRealConnection = false;
+      if (liveSock && !liveSock.socket.destroyed) {
+        (liveSock.socket as any).__wpDisconnectReason = 'HEARTBEAT_WATCHDOG_TIMEOUT';
+        try {
+          liveSock.socket.destroy();
+        } catch {}
+      }
+      this.sockets.delete(t.chargeBoxId);
       const station = this.findStation(t.chargeBoxId);
-      if (station && (!liveSock || liveSock.socket.destroyed)) {
+      if (station) {
         station.isOnline = false;
       }
     }
@@ -1171,7 +1183,7 @@ export class Ocpp16Engine {
         }
 
         // If real hardware is actively delivering power (>0.5 kW) and we don't have an active session in memory,
-        // auto-reconstruct it so the user and admin ALWAYS see the live session and can tap Stop Charging!
+        // auto-reconstruct it WITH the driver's real idTag & meterStartWh so the driver NEVER loses ownership or Stop Charging!
         if (
           !active &&
           isRealHardware &&
@@ -1182,18 +1194,58 @@ export class Ocpp16Engine {
             (sampledCurrentA !== undefined && sampledCurrentA > 1)) &&
           this.ctx.onRemoteStartSession
         ) {
+          const existingMeta = this.txMeta.get(mvTransactionId);
+          const ledgerRec = this.ctx.lookupChargerTransaction?.(chargeBoxId, mvConnectorId, mvTransactionId);
+          const lastStart =
+            rhw.lastStartTransaction &&
+            (rhw.lastStartTransaction.transactionId === mvTransactionId ||
+              rhw.lastStartTransaction.connectorId === mvConnectorId)
+              ? rhw.lastStartTransaction
+              : undefined;
+          const recoveredIdTag = ledgerRec?.idTag || lastStart?.idTag || 'RECOVERED';
+          const recoveredStartWh =
+            existingMeta?.meterStartWh ||
+            ledgerRec?.meterStartWh ||
+            lastStart?.meterStartWh ||
+            0;
+
           active = this.ctx.onRemoteStartSession({
             station,
             connectorId: mvConnectorId,
-            idTag: 'RECOVERED',
+            idTag: recoveredIdTag,
             transactionId: mvTransactionId,
           });
           active.isRealHardware = true;
+          if (recoveredStartWh > 0 && (!active.meterStartWh || active.meterStartWh === 0)) {
+            active.meterStartWh = recoveredStartWh;
+          }
           if (sampledPowerKw !== undefined) active.currentPowerKw = sampledPowerKw;
           if (sampledVoltageV !== undefined) active.voltageV = sampledVoltageV;
           if (sampledCurrentA !== undefined) active.currentA = sampledCurrentA;
           if (sampledSoc !== undefined) active.currentSocPercent = sampledSoc;
           if (sampledTempC !== undefined) active.temperatureC = sampledTempC;
+          // Re-apply energy delta if this MeterValues frame already contained Outlet Wh
+          const rawOutletWh = (() => {
+            if (!Array.isArray(payload.meterValue)) return undefined;
+            for (const mv of payload.meterValue) {
+              for (const sv of Array.isArray(mv.sampledValue) ? mv.sampledValue : []) {
+                const loc = String(sv.location || '');
+                if (
+                  String(sv.measurand || 'Energy.Active.Import.Register') === 'Energy.Active.Import.Register' &&
+                  (!loc || loc === 'Outlet')
+                ) {
+                  const v = parseFloat(sv.value);
+                  if (!isNaN(v)) return String(sv.unit || '').toLowerCase() === 'kwh' ? v * 1000 : v;
+                }
+              }
+            }
+            return undefined;
+          })();
+          if (rawOutletWh !== undefined && active.meterStartWh && active.meterStartWh > 0 && rawOutletWh >= active.meterStartWh) {
+            active.kwhDelivered = Number(((rawOutletWh - active.meterStartWh) / 1000).toFixed(3));
+            active.meterStopWh = Math.round(rawOutletWh);
+            active.accruedCost = Number((active.kwhDelivered * (active.tariffPerKwh || 5.0)).toFixed(2));
+          }
           this.lastTransactionByConnector.set(`${chargeBoxId}:${mvConnectorId}`, mvTransactionId);
           this.txMeta.set(mvTransactionId, {
             connectorId: mvConnectorId,
@@ -1391,9 +1443,38 @@ export class Ocpp16Engine {
           responsePayload: wsResponse,
           deliveredViaWebSocket: true,
         };
-      } catch {
-        // Fall through to deterministic state-machine execution if hardware times out
+      } catch (err: any) {
+        // NEVER fall through into the simulator state machine for a real physical charger!
+        // Falling through on a 4G timeout would falsely settle/close a live RemoteStopTransaction
+        // or inject 0 kW simulated MeterValues on TriggerMessage while the car is still charging.
+        console.warn(
+          `[OCPP Command] Real hardware command ${action} on ${chargeBoxId} did not receive a timely response: ${err?.message || 'timeout'}`
+        );
+        return {
+          uniqueId,
+          chargeBoxId,
+          action,
+          requestPayload: payload,
+          responsePayload: { status: 'Timeout' },
+          deliveredViaWebSocket: false,
+        };
       }
+    }
+
+    // If this chargeBox has an active real-hardware session and is briefly reconnecting over 4G,
+    // NEVER execute simulator fallback either.
+    const hasRealActiveSession = (this.ctx.getAllActiveSessions?.() || []).some(
+      (s) => this.normalizeChargeBoxId(s.stationId) === chargeBoxId && s.status === 'Charging' && s.isRealHardware
+    );
+    if (hasRealActiveSession) {
+      return {
+        uniqueId,
+        chargeBoxId,
+        action,
+        requestPayload: payload,
+        responsePayload: { status: 'Offline' },
+        deliveredViaWebSocket: false,
+      };
     }
 
     // Deterministic OCPP 1.6 Edition 2 state machine execution
@@ -1837,16 +1918,30 @@ export class Ocpp16Engine {
       station.lastHeartbeat = nowIso;
     }
 
-    // Keep-alive PING every 20s so Render proxy & Ghana 4G NAT never drop the charger during charging
+    // Keep-alive PING every 15s + active PONG/activity watchdog (65s) so half-open 4G NAT sockets
+    // are detected and cleanly cycled instead of silently stalling for 10+ minutes.
+    (socket as any).__wpLastActivityMs = Date.now();
     const pingTimer = setInterval(() => {
       if (socket.destroyed) {
         clearInterval(pingTimer);
         return;
       }
+      const lastAct = Number((socket as any).__wpLastActivityMs || Date.now());
+      if (Date.now() - lastAct > 65000) {
+        console.warn(
+          `[OCPP Socket] ${chargeBoxId} had no PONG/data for ${Math.round((Date.now() - lastAct) / 1000)}s. Closing half-open socket to force fast 4G reconnect.`
+        );
+        (socket as any).__wpDisconnectReason = 'PING_PONG_TIMEOUT';
+        clearInterval(pingTimer);
+        try {
+          socket.destroy();
+        } catch {}
+        return;
+      }
       try {
         sendWebSocketFrame(socket, 0x09, Buffer.from('wp-ping'));
       } catch {}
-    }, 20000);
+    }, 15000);
     this.pingIntervals.set(chargeBoxId, pingTimer);
 
     // Reassociate any existing active sessions for this charger immediately upon reconnect
@@ -1910,7 +2005,9 @@ export class Ocpp16Engine {
         }
         telemetry.socketCount = 0;
 
-        // 15-second grace period before flipping UI to offline so brief 4G reconnects during charging are seamless
+        // 45-second grace period during an active charging session (15s when idle) so brief 4G reconnects
+        // during long 10+ minute charges never flip the station offline or break the driver's live screen.
+        const graceMs = activeCount > 0 ? 45000 : 15000;
         const graceTimer = setTimeout(() => {
           this.offlineGraceTimers.delete(chargeBoxId);
           const stillDisconnected = !this.sockets.has(chargeBoxId);
@@ -1921,7 +2018,7 @@ export class Ocpp16Engine {
               target.isOnline = false;
             }
           }
-        }, 15000);
+        }, graceMs);
         this.offlineGraceTimers.set(chargeBoxId, graceTimer);
       }
     });
@@ -1931,7 +2028,10 @@ export class Ocpp16Engine {
     const chargeBoxId = this.normalizeChargeBoxId(rawChargeBoxId);
     const nowIso = new Date().toISOString();
     const sock = this.sockets.get(chargeBoxId);
-    if (sock) sock.lastSeenAt = nowIso;
+    if (sock) {
+      sock.lastSeenAt = nowIso;
+      (sock.socket as any).__wpLastActivityMs = Date.now();
+    }
     const t = this.rh(chargeBoxId);
     t.hasRealConnection = true;
     t.lastSeenAt = nowIso;

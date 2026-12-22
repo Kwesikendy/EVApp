@@ -1,5 +1,5 @@
-// Wilpower cache v34 - full-screen Studio Active Charging cockpit with double-dotted closing progress ring and live Time Left to 100% full.
-const CACHE_NAME = 'wilpower-pwa-v34';
+// Wilpower cache v35 - long-session (>10 min) disconnect fix (PONG timeout, no simulator fallthrough, driverPhone recovery, Node requestTimeout=0, client wake-up & SSE auto-reconnect) + Google Sitemap & Search Console SEO.
+const CACHE_NAME = 'wilpower-pwa-v35';
 
 const STATIC_ASSETS = [
   '/',

@@ -181,9 +181,10 @@ function WilpowerShell() {
           setIsLoading(false);
           setHasError(true);
         }}
-        onHttpError={(syntheticEvent: { nativeEvent: { statusCode: number } }) => {
-          const { statusCode } = syntheticEvent.nativeEvent;
-          if (statusCode >= 500) {
+        onHttpError={(syntheticEvent: { nativeEvent: { statusCode: number; url?: string } }) => {
+          const { statusCode, url = '' } = syntheticEvent.nativeEvent;
+          // Only show full-screen error overlay for top-level document failures, never background API/SSE hiccups
+          if (statusCode >= 500 && !url.includes('/api/')) {
             setIsLoading(false);
             setHasError(true);
           }

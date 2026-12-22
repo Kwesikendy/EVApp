@@ -23,14 +23,15 @@ const MAX_SESSION_AGE_MS = 8 * 60 * 60 * 1000;
 let lastCloudSyncAt = new Map<string, number>();
 
 function writeDiskSnapshot(sessions: ActiveTelemetrySession[]): void {
-  try {
-    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmp = `${ACTIVE_FILE}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(sessions, null, 2), 'utf-8');
-    fs.renameSync(tmp, ACTIVE_FILE);
-  } catch (err: any) {
-    console.warn('[Active Sessions] Disk save warning:', err?.message || err);
-  }
+  const payload = JSON.stringify(sessions);
+  const tmp = `${ACTIVE_FILE}.tmp`;
+  void fs.promises
+    .mkdir(DATA_DIR, { recursive: true })
+    .then(() => fs.promises.writeFile(tmp, payload, 'utf-8'))
+    .then(() => fs.promises.rename(tmp, ACTIVE_FILE))
+    .catch((err: any) => {
+      console.warn('[Active Sessions] Disk save warning:', err?.message || err);
+    });
 }
 
 function readDiskSnapshot(): ActiveTelemetrySession[] {
@@ -106,7 +107,7 @@ export function persistActiveSession(
 ): void {
   const now = Date.now();
   const prev = lastCloudSyncAt.get(session.sessionId) || 0;
-  if (!forceImmediate && now - prev < 5000) return;
+  if (!forceImmediate && now - prev < 15000) return;
   lastCloudSyncAt.set(session.sessionId, now);
 
   writeDiskSnapshot(allActive);

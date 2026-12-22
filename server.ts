@@ -836,7 +836,25 @@ const ORPHAN_HOLD_FIRST_SEEN = new Map<string, number>();
 const ocpp16Engine = new Ocpp16Engine({
   getStations: () => STATIONS,
   getActiveSession: (chargeBoxId, connectorId, transactionId) =>
-    findActiveSession({ chargeBoxId, connectorId, transactionId, strict: true }),
+    chargeBoxId === undefined && connectorId === undefined && transactionId === undefined
+      ? ACTIVE_SESSION
+      : findActiveSession({ chargeBoxId, connectorId, transactionId, strict: true }),
+  lookupChargerTransaction: (stationId, connectorId, transactionId) => {
+    const recent = listChargerTransactions(120);
+    const byTx =
+      transactionId !== undefined
+        ? recent.find((t) => t.stationId === stationId && t.transactionId === transactionId)
+        : undefined;
+    const match =
+      byTx ||
+      recent.find(
+        (t) =>
+          t.stationId === stationId &&
+          t.connectorId === connectorId &&
+          t.status === 'IN_PROGRESS'
+      );
+    return match ? { idTag: match.idTag, meterStartWh: match.meterStartWh } : undefined;
+  },
   onChargerTransactionEvent: (ev) => {
     const stationId = ev.chargeBoxId;
     try {
@@ -1001,7 +1019,12 @@ const ocpp16Engine = new Ocpp16Engine({
       return existing;
     }
 
-    const driverPhone = '';
+    // Recover driver identity & active escrow hold from sanitized OCPP idTag (WP<9-digit-phone>)
+    // so a restarted server or MeterValues recovery NEVER disconnects the driver from their live session!
+    const wpTagMatch = String(idTag || '').match(/^WP(\d{9})$/i);
+    const driverPhone = wpTagMatch ? `+233${wpTagMatch[1]}` : '';
+    const recoveredProfile = driverPhone ? getUserProfile(driverPhone) : undefined;
+    const recoveredHold = Number((recoveredProfile?.heldEscrow || 0).toFixed(2));
     const wallet = getUserWallet(driverPhone);
     const hasRealSocket = ocpp16Engine
       .getConnectedChargePoints()
@@ -1010,6 +1033,12 @@ const ocpp16Engine = new Ocpp16Engine({
     const currentPowerKw = hasRealSocket ? 0 : Math.min(connector.maxPowerKw, 120);
     const currentA = voltageV > 0 ? Number(((currentPowerKw * 1000) / voltageV).toFixed(1)) : 0;
     const meterStartWh = hasRealSocket ? 0 : 142500;
+    const effectiveTariff = Number(
+      (recoveredProfile?.customTariffPerKwh && recoveredProfile.customTariffPerKwh > 0
+        ? recoveredProfile.customTariffPerKwh
+        : connector.tariffPerKwh || 5.0
+      ).toFixed(2)
+    );
 
     const created: ActiveTelemetrySession = {
       sessionId: `ses-${Date.now()}`,
@@ -1029,7 +1058,7 @@ const ocpp16Engine = new Ocpp16Engine({
       elapsedSeconds: 0,
       remainingMinutes: 24,
       currentSocPercent: hasRealSocket ? 0 : 28,
-      targetSocPercent: 85,
+      targetSocPercent: recoveredProfile?.targetChargeLimit || 85,
       currentPowerKw,
       voltageV,
       currentA,
@@ -1037,11 +1066,11 @@ const ocpp16Engine = new Ocpp16Engine({
       meterStartWh,
       meterStopWh: hasRealSocket ? 0 : meterStartWh + 50,
       temperatureC: 34.5,
-      accruedCost: hasRealSocket ? 0 : Number((0.05 * connector.tariffPerKwh).toFixed(2)),
-      tariffPerKwh: connector.tariffPerKwh,
-      cardBalanceGhs: wallet.availableBalance,
+      accruedCost: hasRealSocket ? 0 : Number((0.05 * effectiveTariff).toFixed(2)),
+      tariffPerKwh: effectiveTariff,
+      cardBalanceGhs: Number((wallet.availableBalance + wallet.heldBalance).toFixed(2)),
       currency: 'GHS',
-      preauthHoldAmount: 0,
+      preauthHoldAmount: recoveredHold,
       status: 'Charging',
       meterValuesLog: [
         {
@@ -1783,6 +1812,8 @@ app.post('/api/admin/ocpp/command', requireAdmin, async (req, res) => {
 
 // Real-time Server-Sent Events stream for instant status/session/wallet refreshes
 app.get('/api/live/stream', (req, res) => {
+  req.socket?.setTimeout?.(0);
+  res.setTimeout?.(0);
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
@@ -3178,6 +3209,52 @@ async function startServer() {
   syncPrimaryActiveSession();
   await initSupportStore();
   const httpServer = http.createServer(app);
+  // Disable Node.js 24's 5-minute requestTimeout so long-lived SSE streams (/api/live/stream)
+  // and multi-hour charging sessions are never aborted mid-session.
+  httpServer.requestTimeout = 0;
+  httpServer.keepAliveTimeout = 65000;
+  httpServer.headersTimeout = 66000;
+
+  // Serve Google Sitemap, robots.txt, and optional Google Search Console HTML verification file explicitly
+  app.get('/sitemap.xml', (_req, res) => {
+    const file = path.join(publicDir, 'sitemap.xml');
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    if (fs.existsSync(file)) {
+      return res.sendFile(file);
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    return res.send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+        `  <url><loc>https://wilpowerevhub.com/</loc><lastmod>${today}</lastmod><changefreq>daily</changefreq><priority>1.0</priority></url>\n` +
+        `  <url><loc>https://wilpowerevhub.com/terms</loc><lastmod>${today}</lastmod><changefreq>monthly</changefreq><priority>0.5</priority></url>\n` +
+        `  <url><loc>https://wilpowerevhub.com/privacy</loc><lastmod>${today}</lastmod><changefreq>monthly</changefreq><priority>0.5</priority></url>\n` +
+        `  <url><loc>https://wilpowerevhub.com/delete-account</loc><lastmod>${today}</lastmod><changefreq>monthly</changefreq><priority>0.3</priority></url>\n` +
+        `</urlset>\n`
+    );
+  });
+
+  app.get('/robots.txt', (_req, res) => {
+    const file = path.join(publicDir, 'robots.txt');
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    if (fs.existsSync(file)) {
+      return res.sendFile(file);
+    }
+    return res.send(
+      `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\n\nSitemap: https://wilpowerevhub.com/sitemap.xml\n`
+    );
+  });
+
+  app.get('/google:token.html', (req, res, next) => {
+    const expected = String(process.env.GOOGLE_SITE_VERIFICATION || '').trim();
+    const requestedFile = `google${String(req.params.token || '')}.html`;
+    if (expected && (expected === requestedFile || `google${expected}.html` === requestedFile)) {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.send(`google-site-verification: ${requestedFile}`);
+    }
+    next();
+  });
 
   // Attach native OCPP 1.6J WebSocket server before Vite HMR so /ocpp/1.6/:chargeBoxId upgrades cleanly
   attachOcpp16WebSocketServer(httpServer, ocpp16Engine);

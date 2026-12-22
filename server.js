@@ -2006,14 +2006,11 @@ var ACTIVE_FILE = path4.join(DATA_DIR4, "active-sessions.json");
 var MAX_SESSION_AGE_MS = 8 * 60 * 60 * 1e3;
 var lastCloudSyncAt = /* @__PURE__ */ new Map();
 function writeDiskSnapshot(sessions) {
-  try {
-    if (!fs4.existsSync(DATA_DIR4)) fs4.mkdirSync(DATA_DIR4, { recursive: true });
-    const tmp = `${ACTIVE_FILE}.tmp`;
-    fs4.writeFileSync(tmp, JSON.stringify(sessions, null, 2), "utf-8");
-    fs4.renameSync(tmp, ACTIVE_FILE);
-  } catch (err) {
+  const payload = JSON.stringify(sessions);
+  const tmp = `${ACTIVE_FILE}.tmp`;
+  void fs4.promises.mkdir(DATA_DIR4, { recursive: true }).then(() => fs4.promises.writeFile(tmp, payload, "utf-8")).then(() => fs4.promises.rename(tmp, ACTIVE_FILE)).catch((err) => {
     console.warn("[Active Sessions] Disk save warning:", err?.message || err);
-  }
+  });
 }
 function readDiskSnapshot() {
   try {
@@ -2081,7 +2078,7 @@ async function initActiveSessionsStore() {
 function persistActiveSession(session, allActive, forceImmediate = false) {
   const now = Date.now();
   const prev = lastCloudSyncAt.get(session.sessionId) || 0;
-  if (!forceImmediate && now - prev < 5e3) return;
+  if (!forceImmediate && now - prev < 15e3) return;
   lastCloudSyncAt.set(session.sessionId, now);
   writeDiskSnapshot(allActive);
   const { mysql: mysql4, pg } = getLedgerSqlPools();
@@ -2119,7 +2116,7 @@ import os5 from "os";
 import path5 from "path";
 var DATA_DIR5 = process.env.VERCEL ? path5.join("/tmp", "xcharge-data") : process.cwd().includes("hbuilds") ? path5.join(os5.homedir(), ".wilpower-data") : path5.join(process.cwd(), "data");
 var EVENTS_FILE = path5.join(DATA_DIR5, "ocpp-events.json");
-var MAX_EVENTS = 500;
+var MAX_EVENTS = 200;
 var EVENTS = [];
 var flushTimer = null;
 function readDisk() {
@@ -2131,17 +2128,14 @@ function readDisk() {
     return [];
   }
 }
-function writeDisk() {
-  try {
-    if (!fs5.existsSync(DATA_DIR5)) fs5.mkdirSync(DATA_DIR5, { recursive: true });
-    const tmp = `${EVENTS_FILE}.tmp`;
-    fs5.writeFileSync(tmp, JSON.stringify(EVENTS.slice(0, MAX_EVENTS), null, 2), "utf-8");
-    fs5.renameSync(tmp, EVENTS_FILE);
-  } catch {
-  }
+function writeDiskAsync() {
+  const snapshot = JSON.stringify(EVENTS.slice(0, MAX_EVENTS));
+  const tmp = `${EVENTS_FILE}.tmp`;
+  void fs5.promises.mkdir(DATA_DIR5, { recursive: true }).then(() => fs5.promises.writeFile(tmp, snapshot, "utf-8")).then(() => fs5.promises.rename(tmp, EVENTS_FILE)).catch(() => {
+  });
 }
 function flushToCloud() {
-  writeDisk();
+  writeDiskAsync();
   const { mysql: mysql4, pg } = getLedgerSqlPools();
   const payload = JSON.stringify(EVENTS.slice(0, MAX_EVENTS));
   if (mysql4) {
@@ -2175,7 +2169,7 @@ function scheduleFlush(immediate = false) {
   flushTimer = setTimeout(() => {
     flushTimer = null;
     flushToCloud();
-  }, 4e3);
+  }, 1e4);
 }
 EVENTS = readDisk();
 async function initOcppEventLogStore() {
@@ -2218,8 +2212,7 @@ async function initOcppEventLogStore() {
   return EVENTS;
 }
 function appendPersistentOcppEvent(event, immediate = false) {
-  const isRoutineHeartbeatReply = event.action === "Heartbeat" && event.direction === "OUTGOING";
-  if (isRoutineHeartbeatReply) return;
+  if (event.action === "Heartbeat" || event.action === "MeterValues") return;
   EVENTS.unshift(event);
   if (EVENTS.length > MAX_EVENTS) {
     EVENTS.length = MAX_EVENTS;
@@ -3358,10 +3351,18 @@ var Ocpp16Engine = class {
       if (!last) continue;
       const elapsed = Date.now() - new Date(last).getTime();
       if (elapsed <= timeoutMs) continue;
-      console.warn(`[OCPP Watchdog] Charger ${t.chargeBoxId} silent for ${Math.round(elapsed / 1e3)}s (> ${Math.round(timeoutMs / 1e3)}s). Marking offline.`);
+      console.warn(`[OCPP Watchdog] Charger ${t.chargeBoxId} silent for ${Math.round(elapsed / 1e3)}s (> ${Math.round(timeoutMs / 1e3)}s). Cleaning up dead socket & marking offline.`);
       t.hasRealConnection = false;
+      if (liveSock && !liveSock.socket.destroyed) {
+        liveSock.socket.__wpDisconnectReason = "HEARTBEAT_WATCHDOG_TIMEOUT";
+        try {
+          liveSock.socket.destroy();
+        } catch {
+        }
+      }
+      this.sockets.delete(t.chargeBoxId);
       const station = this.findStation(t.chargeBoxId);
-      if (station && (!liveSock || liveSock.socket.destroyed)) {
+      if (station) {
         station.isOnline = false;
       }
     }
@@ -3806,18 +3807,44 @@ var Ocpp16Engine = class {
           }
         }
         if (!active && isRealHardware && station && mvConnectorId && mvTransactionId && (sampledPowerKw !== void 0 && sampledPowerKw > 0.5 || sampledCurrentA !== void 0 && sampledCurrentA > 1) && this.ctx.onRemoteStartSession) {
+          const existingMeta = this.txMeta.get(mvTransactionId);
+          const ledgerRec = this.ctx.lookupChargerTransaction?.(chargeBoxId, mvConnectorId, mvTransactionId);
+          const lastStart = rhw.lastStartTransaction && (rhw.lastStartTransaction.transactionId === mvTransactionId || rhw.lastStartTransaction.connectorId === mvConnectorId) ? rhw.lastStartTransaction : void 0;
+          const recoveredIdTag = ledgerRec?.idTag || lastStart?.idTag || "RECOVERED";
+          const recoveredStartWh = existingMeta?.meterStartWh || ledgerRec?.meterStartWh || lastStart?.meterStartWh || 0;
           active = this.ctx.onRemoteStartSession({
             station,
             connectorId: mvConnectorId,
-            idTag: "RECOVERED",
+            idTag: recoveredIdTag,
             transactionId: mvTransactionId
           });
           active.isRealHardware = true;
+          if (recoveredStartWh > 0 && (!active.meterStartWh || active.meterStartWh === 0)) {
+            active.meterStartWh = recoveredStartWh;
+          }
           if (sampledPowerKw !== void 0) active.currentPowerKw = sampledPowerKw;
           if (sampledVoltageV !== void 0) active.voltageV = sampledVoltageV;
           if (sampledCurrentA !== void 0) active.currentA = sampledCurrentA;
           if (sampledSoc !== void 0) active.currentSocPercent = sampledSoc;
           if (sampledTempC !== void 0) active.temperatureC = sampledTempC;
+          const rawOutletWh = (() => {
+            if (!Array.isArray(payload.meterValue)) return void 0;
+            for (const mv of payload.meterValue) {
+              for (const sv of Array.isArray(mv.sampledValue) ? mv.sampledValue : []) {
+                const loc = String(sv.location || "");
+                if (String(sv.measurand || "Energy.Active.Import.Register") === "Energy.Active.Import.Register" && (!loc || loc === "Outlet")) {
+                  const v = parseFloat(sv.value);
+                  if (!isNaN(v)) return String(sv.unit || "").toLowerCase() === "kwh" ? v * 1e3 : v;
+                }
+              }
+            }
+            return void 0;
+          })();
+          if (rawOutletWh !== void 0 && active.meterStartWh && active.meterStartWh > 0 && rawOutletWh >= active.meterStartWh) {
+            active.kwhDelivered = Number(((rawOutletWh - active.meterStartWh) / 1e3).toFixed(3));
+            active.meterStopWh = Math.round(rawOutletWh);
+            active.accruedCost = Number((active.kwhDelivered * (active.tariffPerKwh || 5)).toFixed(2));
+          }
           this.lastTransactionByConnector.set(`${chargeBoxId}:${mvConnectorId}`, mvTransactionId);
           this.txMeta.set(mvTransactionId, {
             connectorId: mvConnectorId,
@@ -3988,8 +4015,32 @@ var Ocpp16Engine = class {
           responsePayload: wsResponse,
           deliveredViaWebSocket: true
         };
-      } catch {
+      } catch (err) {
+        console.warn(
+          `[OCPP Command] Real hardware command ${action} on ${chargeBoxId} did not receive a timely response: ${err?.message || "timeout"}`
+        );
+        return {
+          uniqueId,
+          chargeBoxId,
+          action,
+          requestPayload: payload,
+          responsePayload: { status: "Timeout" },
+          deliveredViaWebSocket: false
+        };
       }
+    }
+    const hasRealActiveSession = (this.ctx.getAllActiveSessions?.() || []).some(
+      (s) => this.normalizeChargeBoxId(s.stationId) === chargeBoxId && s.status === "Charging" && s.isRealHardware
+    );
+    if (hasRealActiveSession) {
+      return {
+        uniqueId,
+        chargeBoxId,
+        action,
+        requestPayload: payload,
+        responsePayload: { status: "Offline" },
+        deliveredViaWebSocket: false
+      };
     }
     let responsePayload = { status: "Accepted" };
     switch (action) {
@@ -4379,16 +4430,30 @@ var Ocpp16Engine = class {
       station.isOnline = true;
       station.lastHeartbeat = nowIso;
     }
+    socket.__wpLastActivityMs = Date.now();
     const pingTimer = setInterval(() => {
       if (socket.destroyed) {
         clearInterval(pingTimer);
+        return;
+      }
+      const lastAct = Number(socket.__wpLastActivityMs || Date.now());
+      if (Date.now() - lastAct > 65e3) {
+        console.warn(
+          `[OCPP Socket] ${chargeBoxId} had no PONG/data for ${Math.round((Date.now() - lastAct) / 1e3)}s. Closing half-open socket to force fast 4G reconnect.`
+        );
+        socket.__wpDisconnectReason = "PING_PONG_TIMEOUT";
+        clearInterval(pingTimer);
+        try {
+          socket.destroy();
+        } catch {
+        }
         return;
       }
       try {
         sendWebSocketFrame(socket, 9, Buffer.from("wp-ping"));
       } catch {
       }
-    }, 2e4);
+    }, 15e3);
     this.pingIntervals.set(chargeBoxId, pingTimer);
     const activeForBox = (this.ctx.getAllActiveSessions?.() || []).filter(
       (s) => this.normalizeChargeBoxId(s.stationId) === chargeBoxId && s.status === "Charging"
@@ -4442,6 +4507,7 @@ var Ocpp16Engine = class {
           this.pingIntervals.delete(chargeBoxId);
         }
         telemetry.socketCount = 0;
+        const graceMs = activeCount > 0 ? 45e3 : 15e3;
         const graceTimer = setTimeout(() => {
           this.offlineGraceTimers.delete(chargeBoxId);
           const stillDisconnected = !this.sockets.has(chargeBoxId);
@@ -4452,7 +4518,7 @@ var Ocpp16Engine = class {
               target.isOnline = false;
             }
           }
-        }, 15e3);
+        }, graceMs);
         this.offlineGraceTimers.set(chargeBoxId, graceTimer);
       }
     });
@@ -4461,7 +4527,10 @@ var Ocpp16Engine = class {
     const chargeBoxId = this.normalizeChargeBoxId(rawChargeBoxId);
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const sock = this.sockets.get(chargeBoxId);
-    if (sock) sock.lastSeenAt = nowIso;
+    if (sock) {
+      sock.lastSeenAt = nowIso;
+      sock.socket.__wpLastActivityMs = Date.now();
+    }
     const t = this.rh(chargeBoxId);
     t.hasRealConnection = true;
     t.lastSeenAt = nowIso;
@@ -5307,7 +5376,15 @@ var REAL_METER_ANCHORS = /* @__PURE__ */ new Map();
 var ORPHAN_HOLD_FIRST_SEEN = /* @__PURE__ */ new Map();
 var ocpp16Engine = new Ocpp16Engine({
   getStations: () => STATIONS,
-  getActiveSession: (chargeBoxId, connectorId, transactionId) => findActiveSession({ chargeBoxId, connectorId, transactionId, strict: true }),
+  getActiveSession: (chargeBoxId, connectorId, transactionId) => chargeBoxId === void 0 && connectorId === void 0 && transactionId === void 0 ? ACTIVE_SESSION : findActiveSession({ chargeBoxId, connectorId, transactionId, strict: true }),
+  lookupChargerTransaction: (stationId, connectorId, transactionId) => {
+    const recent = listChargerTransactions(120);
+    const byTx = transactionId !== void 0 ? recent.find((t) => t.stationId === stationId && t.transactionId === transactionId) : void 0;
+    const match = byTx || recent.find(
+      (t) => t.stationId === stationId && t.connectorId === connectorId && t.status === "IN_PROGRESS"
+    );
+    return match ? { idTag: match.idTag, meterStartWh: match.meterStartWh } : void 0;
+  },
   onChargerTransactionEvent: (ev) => {
     const stationId = ev.chargeBoxId;
     try {
@@ -5460,13 +5537,19 @@ var ocpp16Engine = new Ocpp16Engine({
       persistActiveSession(existing, Array.from(ACTIVE_SESSIONS.values()), true);
       return existing;
     }
-    const driverPhone = "";
+    const wpTagMatch = String(idTag || "").match(/^WP(\d{9})$/i);
+    const driverPhone = wpTagMatch ? `+233${wpTagMatch[1]}` : "";
+    const recoveredProfile = driverPhone ? getUserProfile(driverPhone) : void 0;
+    const recoveredHold = Number((recoveredProfile?.heldEscrow || 0).toFixed(2));
     const wallet = getUserWallet(driverPhone);
     const hasRealSocket = ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === station.stationId);
     const voltageV = hasRealSocket ? 0 : 400.4;
     const currentPowerKw = hasRealSocket ? 0 : Math.min(connector.maxPowerKw, 120);
     const currentA = voltageV > 0 ? Number((currentPowerKw * 1e3 / voltageV).toFixed(1)) : 0;
     const meterStartWh = hasRealSocket ? 0 : 142500;
+    const effectiveTariff = Number(
+      (recoveredProfile?.customTariffPerKwh && recoveredProfile.customTariffPerKwh > 0 ? recoveredProfile.customTariffPerKwh : connector.tariffPerKwh || 5).toFixed(2)
+    );
     const created = {
       sessionId: `ses-${Date.now()}`,
       transactionId,
@@ -5485,7 +5568,7 @@ var ocpp16Engine = new Ocpp16Engine({
       elapsedSeconds: 0,
       remainingMinutes: 24,
       currentSocPercent: hasRealSocket ? 0 : 28,
-      targetSocPercent: 85,
+      targetSocPercent: recoveredProfile?.targetChargeLimit || 85,
       currentPowerKw,
       voltageV,
       currentA,
@@ -5493,11 +5576,11 @@ var ocpp16Engine = new Ocpp16Engine({
       meterStartWh,
       meterStopWh: hasRealSocket ? 0 : meterStartWh + 50,
       temperatureC: 34.5,
-      accruedCost: hasRealSocket ? 0 : Number((0.05 * connector.tariffPerKwh).toFixed(2)),
-      tariffPerKwh: connector.tariffPerKwh,
-      cardBalanceGhs: wallet.availableBalance,
+      accruedCost: hasRealSocket ? 0 : Number((0.05 * effectiveTariff).toFixed(2)),
+      tariffPerKwh: effectiveTariff,
+      cardBalanceGhs: Number((wallet.availableBalance + wallet.heldBalance).toFixed(2)),
       currency: "GHS",
-      preauthHoldAmount: 0,
+      preauthHoldAmount: recoveredHold,
       status: "Charging",
       meterValuesLog: [
         {
@@ -6126,6 +6209,8 @@ app.post("/api/admin/ocpp/command", requireAdmin, async (req, res) => {
   }
 });
 app.get("/api/live/stream", (req, res) => {
+  req.socket?.setTimeout?.(0);
+  res.setTimeout?.(0);
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
@@ -7283,6 +7368,54 @@ async function startServer() {
   syncPrimaryActiveSession();
   await initSupportStore();
   const httpServer = http.createServer(app);
+  httpServer.requestTimeout = 0;
+  httpServer.keepAliveTimeout = 65e3;
+  httpServer.headersTimeout = 66e3;
+  app.get("/sitemap.xml", (_req, res) => {
+    const file = path8.join(publicDir, "sitemap.xml");
+    res.setHeader("Content-Type", "application/xml; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    if (fs8.existsSync(file)) {
+      return res.sendFile(file);
+    }
+    const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    return res.send(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://wilpowerevhub.com/</loc><lastmod>${today}</lastmod><changefreq>daily</changefreq><priority>1.0</priority></url>
+  <url><loc>https://wilpowerevhub.com/terms</loc><lastmod>${today}</lastmod><changefreq>monthly</changefreq><priority>0.5</priority></url>
+  <url><loc>https://wilpowerevhub.com/privacy</loc><lastmod>${today}</lastmod><changefreq>monthly</changefreq><priority>0.5</priority></url>
+  <url><loc>https://wilpowerevhub.com/delete-account</loc><lastmod>${today}</lastmod><changefreq>monthly</changefreq><priority>0.3</priority></url>
+</urlset>
+`
+    );
+  });
+  app.get("/robots.txt", (_req, res) => {
+    const file = path8.join(publicDir, "robots.txt");
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    if (fs8.existsSync(file)) {
+      return res.sendFile(file);
+    }
+    return res.send(
+      `User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /api/
+
+Sitemap: https://wilpowerevhub.com/sitemap.xml
+`
+    );
+  });
+  app.get("/google:token.html", (req, res, next) => {
+    const expected = String(process.env.GOOGLE_SITE_VERIFICATION || "").trim();
+    const requestedFile = `google${String(req.params.token || "")}.html`;
+    if (expected && (expected === requestedFile || `google${expected}.html` === requestedFile)) {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      return res.send(`google-site-verification: ${requestedFile}`);
+    }
+    next();
+  });
   attachOcpp16WebSocketServer(httpServer, ocpp16Engine);
   const isBundledProd = process.env.NODE_ENV === "production" || Boolean(process.argv[1] && /(?:^|[\\/])server\.(?:js|cjs)$/.test(process.argv[1]));
   if (!isBundledProd) {
