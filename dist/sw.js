@@ -1,5 +1,5 @@
-// Wilpower cache v30 - owner/admin-only Stop Charging enforcement, live ETA for active & waiting drivers, real-time SSE push updates.
-const CACHE_NAME = 'wilpower-pwa-v30';
+// Wilpower cache v31 - Studio Daylight 3-screen EV redesign (clean white canvas, side/top-down EV renders, dark/light bento cards, emerald charging ring).
+const CACHE_NAME = 'wilpower-pwa-v31';
 
 const STATIC_ASSETS = [
   '/',
@@ -7,6 +7,8 @@ const STATIC_ASSETS = [
   '/manifest.json',
   '/willpower/WillPower_App_Icon_V3.png',
   '/willpower/WillPower_Logo_Reverse_V3.svg',
+  '/willpower/ev-side-white.jpg',
+  '/willpower/ev-topdown-white.jpg',
   '/willpower/Photo_Concept_Only.jpg',
   '/ocpp-commissioning-guide.jpeg'
 ];

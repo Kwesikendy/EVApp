@@ -176,9 +176,9 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
       const lngOffset = idx === 1 ? 0.00018 : 0;
       const icon = L.divIcon({
         className: 'wp-home-pin-wrap',
-        html: `<div class="wp-home-pin ${isSelected ? 'is-selected' : ''}"><svg width="38" height="48" viewBox="0 0 38 48" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M19 2C10.163 2 3 9.163 3 18C3 29.25 19 45 19 45C19 45 35 29.25 35 18C35 9.163 27.837 2 19 2Z" fill="${isSelected ? '#bdf22e' : '#102418'}" stroke="${isSelected ? '#0b1610' : '#bdf22e'}" stroke-width="2.4"/><circle cx="19" cy="18" r="9.5" fill="${isSelected ? '#0b1610' : '#bdf22e'}"/><path d="M16.5 13.5V16.5M21.5 13.5V16.5M14.5 16.5H23.5V18.5C23.5 20.985 21.485 23 19 23C16.515 23 14.5 20.985 14.5 18.5V16.5ZM19 23V25.5" stroke="${isSelected ? '#bdf22e' : '#0b1610'}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></div>`,
-        iconSize: [38, 48],
-        iconAnchor: [19, 46],
+        html: `<div class="wp-home-pin wp-studio-map-pin ${isSelected ? 'is-selected' : ''}"><svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="2" y="2" width="32" height="32" rx="10" fill="${isSelected ? '#A8F614' : '#16191D'}" stroke="${isSelected ? '#16191D' : '#FFFFFF'}" stroke-width="2"/><path d="M15 11.5V15.5M21 11.5V15.5M13 15.5H23V18C23 20.761 20.761 23 18 23C15.239 23 13 20.761 13 18V15.5ZM18 23V26" stroke="${isSelected ? '#111317' : '#A8F614'}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg></div>`,
+        iconSize: [36, 36],
+        iconAnchor: [18, 18],
       });
       const marker = L.marker([st.latitude + latOffset, st.longitude + lngOffset], {
         icon,
@@ -248,16 +248,17 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
     routeLineRef.current?.remove();
 
     const pts = routeSummary.geometry.map(([lng, lat]) => [lat, lng] as [number, number]);
+    const isLight = typeof document !== 'undefined' && document.documentElement.getAttribute('data-wp-theme') !== 'night';
     routeCasingRef.current = L.polyline(pts, {
-      color: '#07110b',
-      weight: 9,
-      opacity: 0.72,
+      color: isLight ? 'rgba(255,255,255,0.85)' : '#07110b',
+      weight: 8,
+      opacity: 0.85,
       lineCap: 'round',
       lineJoin: 'round',
     }).addTo(map);
     routeLineRef.current = L.polyline(pts, {
-      color: '#bdf22e',
-      weight: 5,
+      color: isLight ? '#181C20' : '#bdf22e',
+      weight: 4,
       opacity: 0.96,
       lineCap: 'round',
       lineJoin: 'round',
@@ -345,33 +346,51 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
           <LocateFixed size={17} />
         </button>
 
-        {/* Simple Minimalist Floating Bottom Dock on Map */}
-        <div className="wp-maphome-dock">
-          <div className="wp-maphome-dock-info">
-            <div>
-              <strong>Wilpower Charging Hub</strong>
-              <span>
-                Opoku Bandoh Plaza, Kumasi · <b>GH₵ {tariff.toFixed(2)}/kWh</b>
-              </span>
-            </div>
-            <span className={`wp-maphome-status ${onlineStationCount > 0 ? 'is-online' : 'is-offline'}`}>
-              <i />
-              {onlineStationCount > 0 ? `${onlineStationCount} Online` : 'Offline'}
+        {/* Clean Studio Floating Bottom Sheet on Map (Screen 1) */}
+        <div className="wp-maphome-dock wp-studio-map-dock">
+          <div className="wp-studio-dock-title-row">
+            <strong>Start Your EV Charging</strong>
+          </div>
+          <div className="wp-studio-dock-loc-row">
+            <span className="wp-studio-dock-loc">
+              <MapPin size={15} />
+              <span>Opoku Bandoh Plaza, Kumasi</span>
             </span>
+            <span className="wp-studio-dock-tag">
+              {onlineStationCount > 0 ? 'Pay-as-you-go' : 'Offline'}
+            </span>
+          </div>
+          <div className="wp-studio-dock-price">
+            <strong>GH₵ {tariff.toFixed(2)}</strong>
+            <span>/ kWh</span>
+          </div>
+          <div className="wp-studio-dock-stats">
+            <span>{routeSummary ? formatDuration(routeSummary.durationSeconds) : 'Kumasi Hub'}</span>
+            <i />
+            <span>{routeSummary ? formatDistance(routeSummary.distanceMeters) : 'Opoku Bandoh'}</span>
+            <i />
+            <span>
+              {stations.reduce(
+                (acc, st) => acc + (st.isOnline ? st.connectors.filter((c) => isConnectorReady(c.status)).length : 0),
+                0
+              )}{' '}
+              Available
+            </span>
+          </div>
+          <div className="wp-studio-dock-photo">
+            <img src="/stations/station-a.jpg?v=3" alt="Wilpower Charging Station" />
           </div>
           <div className="wp-maphome-dock-actions">
             <button
               type="button"
-              className="wp-primary-button wp-maphome-cta"
+              className="wp-studio-cta wp-maphome-cta"
               onClick={() => {
                 setHasPickedStation(false);
                 setPickedConnectorId(null);
                 setShowStations(true);
               }}
             >
-              <Plug size={17} />
               <span>Go to Charging Stations</span>
-              <ArrowRight size={16} />
             </button>
             {onOpenQrScanner && (
               <button
@@ -381,7 +400,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
                 title="Scan charger QR sticker"
               >
                 <QrCode size={16} />
-                <span>Scan QR</span>
+                <span>QR</span>
               </button>
             )}
             <button
@@ -390,7 +409,7 @@ export const MapHomeView: React.FC<MapHomeViewProps> = ({
               onClick={() => onOpenNavigation(selectedStation)}
             >
               <Navigation size={16} />
-              <span>Navigate</span>
+              <span>Route</span>
             </button>
           </div>
         </div>
