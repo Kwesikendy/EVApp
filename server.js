@@ -593,7 +593,7 @@ function setUserWalletBalance(phoneNumber, newBalance, note = "Admin balance adj
     reference: `ADMIN-ADJ-${Date.now().toString(36).toUpperCase()}`,
     description: note
   });
-  if (user.transactions.length > 50) user.transactions.splice(50);
+  if (user.transactions.length > 500) user.transactions.splice(500);
   saveUsersToDisk();
   return user;
 }
@@ -679,7 +679,7 @@ function creditUserWallet(phoneNumber, amount, description, reference, provider,
     reference,
     description
   });
-  if (user.transactions.length > 50) user.transactions.pop();
+  if (user.transactions.length > 500) user.transactions.pop();
   saveUsersToDisk();
   return user;
 }
@@ -726,7 +726,7 @@ function holdUserEscrow(phoneNumber, holdAmount, stationName) {
     reference: `PREAUTH-${Date.now()}`,
     description: `Security hold of GH\u20B5 ${safeHold.toFixed(2)} at ${stationName}`
   });
-  if (user.transactions.length > 50) user.transactions.pop();
+  if (user.transactions.length > 500) user.transactions.pop();
   saveUsersToDisk();
   return {
     success: true,
@@ -808,7 +808,7 @@ function settleAndReleaseEscrow(phoneNumber, actualCost, holdAmount, sessionDeta
     kwhDelivered: Number(Math.max(0, sessionDetails.kwhDelivered).toFixed(2)),
     stationName: sessionDetails.stationName
   });
-  if (user.transactions.length > 50) user.transactions.splice(50);
+  if (user.transactions.length > 500) user.transactions.splice(500);
   saveUsersToDisk();
   return {
     success: true,
@@ -1481,6 +1481,52 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
     driverAgg.set(key, existing);
   }
   const byDriver = Array.from(driverAgg.values()).filter((d) => d.chargingRevenueGhs > 0 || d.walletDepositsGhs > 0 || d.walletBalanceGhs > 0).sort((a, b) => b.chargingRevenueGhs - a.chargingRevenueGhs || b.walletDepositsGhs - a.walletDepositsGhs);
+  const activePhoneSet = new Set(
+    activeSessions.map((s) => s.driverPhone ? normalizeGhanaPhoneNumber(s.driverPhone) : "").filter(Boolean)
+  );
+  const allTimeSpentByPhone = /* @__PURE__ */ new Map();
+  for (const r of allRecords) {
+    if (!r.driverPhone) continue;
+    const k = normalizeGhanaPhoneNumber(r.driverPhone);
+    allTimeSpentByPhone.set(k, Number(((allTimeSpentByPhone.get(k) || 0) + Number(r.amountGhs || 0)).toFixed(2)));
+  }
+  const walletHolders = allUsers.map((u) => {
+    const key = normalizeGhanaPhoneNumber(u.phoneNumber);
+    const availableGhs = Number(Math.max(0, Number(u.walletBalance || 0)).toFixed(2));
+    const heldEscrowGhs = Number(Math.max(0, Number(u.heldEscrow || 0)).toFixed(2));
+    const totalLeftGhs = Number((availableGhs + heldEscrowGhs).toFixed(2));
+    const txs = Array.isArray(u.transactions) ? u.transactions : [];
+    const topups = txs.filter((t) => t.type === "TOPUP" && t.status !== "FAILED");
+    const isAdminTx = (t) => /^ADMIN-(ADJ|CREDIT)/i.test(String(t.reference || "")) || /admin (balance|credit|adjustment|recovery)/i.test(String(t.description || ""));
+    const adminCreditsGhs = Number(
+      topups.filter(isAdminTx).reduce((s, t) => s + Number(t.amount || 0), 0).toFixed(2)
+    );
+    const paystackDepositsGhs = Number(
+      topups.filter((t) => !isAdminTx(t)).reduce((s, t) => s + Number(t.amount || 0), 0).toFixed(2)
+    );
+    const totalDepositsGhs = Number((paystackDepositsGhs + adminCreditsGhs).toFixed(2));
+    const txSpent = txs.filter((t) => t.type === "CHARGE_SETTLEMENT" && !/^STMT-rejected-/i.test(t.reference || "")).reduce((s, t) => s + Number(t.amount || 0), 0);
+    const totalSpentGhs = Number(Math.max(txSpent, allTimeSpentByPhone.get(key) || 0).toFixed(2));
+    const expectedBalanceGhs = Number(Math.max(0, totalDepositsGhs - totalSpentGhs).toFixed(2));
+    const diffGhs = Number((totalLeftGhs - (totalDepositsGhs - totalSpentGhs)).toFixed(2));
+    const hasStuckHold = heldEscrowGhs > 0 && !activePhoneSet.has(key);
+    return {
+      driverPhone: u.phoneNumber,
+      driverName: u.displayName || u.phoneNumber,
+      availableGhs,
+      heldEscrowGhs,
+      totalLeftGhs,
+      paystackDepositsGhs,
+      adminCreditsGhs,
+      totalDepositsGhs,
+      totalSpentGhs,
+      expectedBalanceGhs,
+      diffGhs,
+      hasStuckHold,
+      isChargingNow: activePhoneSet.has(key),
+      lastUpdatedAt: u.updatedAt || u.createdAt
+    };
+  }).filter((h) => h.totalLeftGhs > 0).sort((a, b) => b.totalLeftGhs - a.totalLeftGhs);
   let totalRefundedToWalletsGhs = 0;
   const moneyTrail = [];
   for (const u of allUsers) {
@@ -1607,6 +1653,7 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
     bySource: sourceAgg,
     dailyTrend,
     byDriver,
+    walletHolders,
     records: periodRecords.slice(0, 200)
   };
 }

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import AdminChargerRecords, { ChargerTxRow, ImportBatchRow, OutletEnergyRow, OutletMeterRow } from './AdminChargerRecords';
-import { BatteryCharging, Coins, Download, Plug, RefreshCw, Search, Square } from 'lucide-react';
+import { BatteryCharging, ChevronDown, ChevronUp, Coins, Download, Plug, RefreshCw, Search, Square } from 'lucide-react';
 
 type RevenuePeriod = 'today' | '7d' | '30d' | 'all';
 type TrailFilter = 'ALL' | 'DEPOSIT' | 'CHARGING_PAID' | 'ESCROW_HOLD' | 'REFUND_RETURNED';
@@ -67,6 +67,23 @@ interface MoneyTrailEvent {
   detail: string;
 }
 
+interface WalletHolderRow {
+  driverPhone: string;
+  driverName: string;
+  availableGhs: number;
+  heldEscrowGhs: number;
+  totalLeftGhs: number;
+  paystackDepositsGhs: number;
+  adminCreditsGhs: number;
+  totalDepositsGhs: number;
+  totalSpentGhs: number;
+  expectedBalanceGhs: number;
+  diffGhs: number;
+  hasStuckHold: boolean;
+  isChargingNow: boolean;
+  lastUpdatedAt?: string;
+}
+
 interface RevenuePayload {
   generatedAt: string;
   period: RevenuePeriod;
@@ -123,6 +140,7 @@ interface RevenuePayload {
     walletBalanceGhs: number;
     lastChargedAt?: string;
   }>;
+  walletHolders?: WalletHolderRow[];
   records: ChargingRevenueRecord[];
   byOutlet?: OutletEnergyRow[];
   charger?: {
@@ -162,6 +180,9 @@ export const AdminRevenueView: React.FC = () => {
   const [trailFilter, setTrailFilter] = useState<TrailFilter>('ALL');
   const [stoppingId, setStoppingId] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [walletDropdownOpen, setWalletDropdownOpen] = useState(false);
+  const [walletSearch, setWalletSearch] = useState('');
+  const [walletFilter, setWalletFilter] = useState<'all' | 'anomalies' | 'held'>('all');
 
   const fetchRevenue = useCallback(async (targetPeriod: RevenuePeriod) => {
     setLoading(true);
@@ -286,6 +307,33 @@ export const AdminRevenueView: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
+  const walletHolders = data?.walletHolders || [];
+  const filteredWalletHolders = useMemo(() => {
+    const q = walletSearch.trim().toLowerCase();
+    return walletHolders.filter((h) => {
+      if (walletFilter === 'held' && h.heldEscrowGhs <= 0) return false;
+      if (
+        walletFilter === 'anomalies' &&
+        !(h.hasStuckHold || h.adminCreditsGhs > 0 || Math.abs(h.diffGhs) >= 0.05)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        h.driverName.toLowerCase().includes(q) ||
+        h.driverPhone.toLowerCase().includes(q)
+      );
+    });
+  }, [walletHolders, walletSearch, walletFilter]);
+
+  const walletAnomalyCount = useMemo(
+    () =>
+      walletHolders.filter(
+        (h) => h.hasStuckHold || h.adminCreditsGhs > 0 || Math.abs(h.diffGhs) >= 0.05
+      ).length,
+    [walletHolders]
+  );
+
   const recon = data?.reconciliation;
   const summary = data?.summary;
   const maxDailyRev = Math.max(1, ...(data?.dailyTrend || []).map((d) => d.revenueGhs));
@@ -375,13 +423,43 @@ export const AdminRevenueView: React.FC = () => {
           <small>All time: {formatGhs(recon?.totalWalletDepositsGhs ?? 0)}</small>
         </article>
 
-        <article className="wa-metric wa-metric-amber">
-          <div>
+        <article
+          className="wa-metric wa-metric-amber"
+          role="button"
+          tabIndex={0}
+          aria-expanded={walletDropdownOpen}
+          onClick={() => setWalletDropdownOpen((open) => !open)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setWalletDropdownOpen((open) => !open);
+            }
+          }}
+          style={{
+            cursor: 'pointer',
+            outline: walletDropdownOpen ? '1px solid rgba(245, 184, 107, 0.55)' : undefined,
+          }}
+          title="Click to inspect each driver's remaining wallet balance"
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <span>Left in wallets</span>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                fontSize: 11,
+                fontWeight: 700,
+                opacity: 0.9,
+              }}
+            >
+              {walletHolders.length} driver{walletHolders.length === 1 ? '' : 's'}
+              {walletDropdownOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </span>
           </div>
           <strong>{formatGhs(recon?.unspentCustomerBalancesGhs ?? 0)}</strong>
           <small>
-            Available {formatGhs(recon?.customerAvailableGhs ?? 0)}, held now {formatGhs(recon?.customerHeldEscrowGhs ?? 0)}
+            Available {formatGhs(recon?.customerAvailableGhs ?? 0)}, held now {formatGhs(recon?.customerHeldEscrowGhs ?? 0)} · {walletDropdownOpen ? 'Hide breakdown' : 'Click to inspect'}
           </small>
         </article>
 
@@ -395,6 +473,128 @@ export const AdminRevenueView: React.FC = () => {
           </small>
         </article>
       </div>
+
+      {/* Expandable Driver Wallet Balance Breakdown ("Left in wallets" dropdown) */}
+      {walletDropdownOpen && (
+        <div className="wa-panel" style={{ marginTop: 16, borderColor: 'rgba(245, 184, 107, 0.35)' }}>
+          <div className="wa-panel-heading" style={{ flexWrap: 'wrap', gap: 12 }}>
+            <div>
+              <h3>Left in Wallets by Driver ({walletHolders.length})</h3>
+              <span style={{ fontSize: 12, opacity: 0.78 }}>
+                Total {formatGhs(recon?.unspentCustomerBalancesGhs ?? 0)} (Available {formatGhs(recon?.customerAvailableGhs ?? 0)} + Held now {formatGhs(recon?.customerHeldEscrowGhs ?? 0)})
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <div className="wa-history-tabs" style={{ marginBottom: 0 }}>
+                <button
+                  type="button"
+                  className={walletFilter === 'all' ? 'is-active' : ''}
+                  onClick={() => setWalletFilter('all')}
+                >
+                  All ({walletHolders.length})
+                </button>
+                <button
+                  type="button"
+                  className={walletFilter === 'anomalies' ? 'is-active' : ''}
+                  onClick={() => setWalletFilter('anomalies')}
+                >
+                  Check / Admin ({walletAnomalyCount})
+                </button>
+                <button
+                  type="button"
+                  className={walletFilter === 'held' ? 'is-active' : ''}
+                  onClick={() => setWalletFilter('held')}
+                >
+                  Held now ({walletHolders.filter((h) => h.heldEscrowGhs > 0).length})
+                </button>
+              </div>
+              <div className="wa-search-box" style={{ minWidth: 190 }}>
+                <Search size={14} />
+                <input
+                  type="text"
+                  placeholder="Filter driver or phone..."
+                  value={walletSearch}
+                  onChange={(e) => setWalletSearch(e.target.value)}
+                />
+              </div>
+              <button
+                type="button"
+                className="wa-btn-secondary wa-btn-sm"
+                onClick={() => setWalletDropdownOpen(false)}
+              >
+                Hide
+              </button>
+            </div>
+          </div>
+
+          {filteredWalletHolders.length === 0 ? (
+            <div className="wa-empty-state is-compact">
+              <span>No driver wallets match this filter.</span>
+            </div>
+          ) : (
+            <div className="wa-history-table">
+              <div className="wa-history-row wa-history-head">
+                <span>Driver</span>
+                <span>Available</span>
+                <span>Held now</span>
+                <span>Total left</span>
+                <span>Deposits vs Spent Audit</span>
+              </div>
+              {filteredWalletHolders.map((h) => {
+                const hasDiff = Math.abs(h.diffGhs) >= 0.05;
+                return (
+                  <div className="wa-history-row" key={h.driverPhone}>
+                    <span className="wa-history-driver">
+                      <strong>{h.driverName}</strong>
+                      <small>
+                        {h.driverPhone}
+                        {h.isChargingNow ? ' · Charging now' : ''}
+                        {h.hasStuckHold ? ' · Stuck hold' : ''}
+                        {h.adminCreditsGhs > 0 ? ` · Admin credit ${formatGhs(h.adminCreditsGhs)}` : ''}
+                      </small>
+                    </span>
+                    <span>{formatGhs(h.availableGhs)}</span>
+                    <span>{h.heldEscrowGhs > 0 ? formatGhs(h.heldEscrowGhs) : 'GH₵ 0.00'}</span>
+                    <span className="is-accent">
+                      <strong>{formatGhs(h.totalLeftGhs)}</strong>
+                    </span>
+                    <span className="wa-history-time" style={{ textAlign: 'right' }}>
+                      <div>
+                        In {formatGhs(h.paystackDepositsGhs)}
+                        {h.adminCreditsGhs > 0 ? ` + Admin ${formatGhs(h.adminCreditsGhs)}` : ''} · Spent {formatGhs(h.totalSpentGhs)}
+                      </div>
+                      {hasDiff ? (
+                        <small style={{ color: h.diffGhs > 0 ? '#f5b86b' : '#ff8175', fontWeight: 700 }}>
+                          {h.diffGhs > 0 ? `+${formatGhs(h.diffGhs)} above recorded net` : `${formatGhs(h.diffGhs)} below recorded net`}
+                        </small>
+                      ) : (
+                        <small style={{ opacity: 0.7 }}>Matches ledger</small>
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+              <div className="wa-history-row" style={{ borderTop: '1px solid rgba(255,255,255,0.12)', fontWeight: 700 }}>
+                <span>
+                  Shown subtotal ({filteredWalletHolders.length} driver{filteredWalletHolders.length === 1 ? '' : 's'})
+                </span>
+                <span>
+                  {formatGhs(filteredWalletHolders.reduce((s, h) => s + h.availableGhs, 0))}
+                </span>
+                <span>
+                  {formatGhs(filteredWalletHolders.reduce((s, h) => s + h.heldEscrowGhs, 0))}
+                </span>
+                <span className="is-accent">
+                  <strong>{formatGhs(filteredWalletHolders.reduce((s, h) => s + h.totalLeftGhs, 0))}</strong>
+                </span>
+                <span className="wa-history-time" style={{ textAlign: 'right' }}>
+                  Total in card: {formatGhs(recon?.unspentCustomerBalancesGhs ?? 0)}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Active Charging Holds (shows live money held right now + emergency Stop & Settle) */}
       {data?.activeEscrowSessions && data.activeEscrowSessions.length > 0 && (

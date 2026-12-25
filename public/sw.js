@@ -1,5 +1,5 @@
-// Wilpower cache v36 - fix multi-session Admin Dashboard count, live usage list, and live customer charging banner.
-const CACHE_NAME = 'wilpower-pwa-v36';
+// Wilpower cache v37 - interactive Left in Wallets driver breakdown dropdown with deposits-vs-spent anomaly audit + 500-tx history retention.
+const CACHE_NAME = 'wilpower-pwa-v37';
 
 const STATIC_ASSETS = [
   '/',

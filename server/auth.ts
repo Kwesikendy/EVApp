@@ -801,7 +801,7 @@ export function setUserWalletBalance(
     reference: `ADMIN-ADJ-${Date.now().toString(36).toUpperCase()}`,
     description: note,
   });
-  if (user.transactions.length > 50) user.transactions.splice(50);
+  if (user.transactions.length > 500) user.transactions.splice(500);
   saveUsersToDisk();
   return user;
 }
@@ -931,7 +931,7 @@ export function creditUserWallet(
     description,
   });
 
-  if (user.transactions.length > 50) user.transactions.pop();
+  if (user.transactions.length > 500) user.transactions.pop();
   saveUsersToDisk();
   return user;
 }
@@ -990,7 +990,7 @@ export function holdUserEscrow(
     description: `Security hold of GH₵ ${safeHold.toFixed(2)} at ${stationName}`,
   });
 
-  if (user.transactions.length > 50) user.transactions.pop();
+  if (user.transactions.length > 500) user.transactions.pop();
   saveUsersToDisk();
 
   return {
@@ -1095,7 +1095,7 @@ export function settleAndReleaseEscrow(
     stationName: sessionDetails.stationName,
   });
 
-  if (user.transactions.length > 50) user.transactions.splice(50);
+  if (user.transactions.length > 500) user.transactions.splice(500);
   saveUsersToDisk();
 
   return {

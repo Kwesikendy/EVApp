@@ -731,6 +731,65 @@ export function buildChargingRevenueDashboard(
     .filter((d) => d.chargingRevenueGhs > 0 || d.walletDepositsGhs > 0 || d.walletBalanceGhs > 0)
     .sort((a, b) => b.chargingRevenueGhs - a.chargingRevenueGhs || b.walletDepositsGhs - a.walletDepositsGhs);
 
+  // Per-driver breakdown of EVERY cedi currently sitting in "Left in wallets" (Available + Held Now)
+  // so admins can audit exact balances and immediately spot admin credits, stuck holds, or ledger anomalies.
+  const activePhoneSet = new Set(
+    activeSessions
+      .map((s) => (s.driverPhone ? normalizeGhanaPhoneNumber(s.driverPhone) : ''))
+      .filter(Boolean)
+  );
+  const allTimeSpentByPhone = new Map<string, number>();
+  for (const r of allRecords) {
+    if (!r.driverPhone) continue;
+    const k = normalizeGhanaPhoneNumber(r.driverPhone);
+    allTimeSpentByPhone.set(k, Number(((allTimeSpentByPhone.get(k) || 0) + Number(r.amountGhs || 0)).toFixed(2)));
+  }
+
+  const walletHolders = allUsers
+    .map((u) => {
+      const key = normalizeGhanaPhoneNumber(u.phoneNumber);
+      const availableGhs = Number(Math.max(0, Number(u.walletBalance || 0)).toFixed(2));
+      const heldEscrowGhs = Number(Math.max(0, Number(u.heldEscrow || 0)).toFixed(2));
+      const totalLeftGhs = Number((availableGhs + heldEscrowGhs).toFixed(2));
+      const txs = Array.isArray(u.transactions) ? u.transactions : [];
+      const topups = txs.filter((t) => t.type === 'TOPUP' && t.status !== 'FAILED');
+      const isAdminTx = (t: { reference?: string; description?: string }) =>
+        /^ADMIN-(ADJ|CREDIT)/i.test(String(t.reference || '')) ||
+        /admin (balance|credit|adjustment|recovery)/i.test(String(t.description || ''));
+      const adminCreditsGhs = Number(
+        topups.filter(isAdminTx).reduce((s, t) => s + Number(t.amount || 0), 0).toFixed(2)
+      );
+      const paystackDepositsGhs = Number(
+        topups.filter((t) => !isAdminTx(t)).reduce((s, t) => s + Number(t.amount || 0), 0).toFixed(2)
+      );
+      const totalDepositsGhs = Number((paystackDepositsGhs + adminCreditsGhs).toFixed(2));
+      const txSpent = txs
+        .filter((t) => t.type === 'CHARGE_SETTLEMENT' && !/^STMT-rejected-/i.test(t.reference || ''))
+        .reduce((s, t) => s + Number(t.amount || 0), 0);
+      const totalSpentGhs = Number(Math.max(txSpent, allTimeSpentByPhone.get(key) || 0).toFixed(2));
+      const expectedBalanceGhs = Number(Math.max(0, totalDepositsGhs - totalSpentGhs).toFixed(2));
+      const diffGhs = Number((totalLeftGhs - (totalDepositsGhs - totalSpentGhs)).toFixed(2));
+      const hasStuckHold = heldEscrowGhs > 0 && !activePhoneSet.has(key);
+      return {
+        driverPhone: u.phoneNumber,
+        driverName: u.displayName || u.phoneNumber,
+        availableGhs,
+        heldEscrowGhs,
+        totalLeftGhs,
+        paystackDepositsGhs,
+        adminCreditsGhs,
+        totalDepositsGhs,
+        totalSpentGhs,
+        expectedBalanceGhs,
+        diffGhs,
+        hasStuckHold,
+        isChargingNow: activePhoneSet.has(key),
+        lastUpdatedAt: u.updatedAt || u.createdAt,
+      };
+    })
+    .filter((h) => h.totalLeftGhs > 0)
+    .sort((a, b) => b.totalLeftGhs - a.totalLeftGhs);
+
   // Full Money Flow & Audit Trail: tracks where EVERY cedi moved (Paystack -> Wallet -> Active Hold -> Charging Revenue / Refund)
   let totalRefundedToWalletsGhs = 0;
   const moneyTrail: Array<{
@@ -879,6 +938,7 @@ export function buildChargingRevenueDashboard(
     bySource: sourceAgg,
     dailyTrend,
     byDriver,
+    walletHolders,
     records: periodRecords.slice(0, 200),
   };
 }
