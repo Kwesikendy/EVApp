@@ -88,11 +88,36 @@ interface OcppLog {
   payload: Record<string, any>;
 }
 
+interface LiveAdminSessionItem {
+  sessionId: string;
+  transactionId?: number;
+  stationId: string;
+  stationName: string;
+  connectorId: number;
+  connectorLabel: string;
+  driverPhone: string;
+  driverName: string;
+  currentPowerKw: number;
+  kwhDelivered: number;
+  currentSocPercent: number;
+  accruedCost: number;
+  preauthHoldAmount: number;
+  elapsedSeconds: number;
+  remainingMinutes: number;
+  status: string;
+}
+
 interface OverviewPayload {
   generatedAt: string;
   stations: { total: number; online: number; offline: number };
   connectors: { total: number; available: number; occupied: number };
-  sessions: { active: number; currentCost: number; kwhDelivered: number; activeSession?: any };
+  sessions: {
+    active: number;
+    currentCost: number;
+    kwhDelivered: number;
+    activeSession?: any;
+    activeSessionsList?: LiveAdminSessionItem[];
+  };
   energy?: { totalKwhDispensed: number; totalCompletedSessions: number; totalRevenueGhs: number; todayRevenueGhs?: number; totalTopupsGhs?: number; totalPaymentsCount?: number; unspentCustomerBalancesGhs?: number };
   recentChargingHistory?: Array<{ id: string; timestamp: string; driverName: string; driverPhone: string; kwhDelivered: number; amountGhs: number; stationName: string; reference: string; description: string }>;
   recentPaymentHistory?: Array<{ id: string; timestamp: string; driverName: string; driverPhone: string; paymentPhoneNumber?: string; amountGhs: number; provider: string; status: string; reference: string; description: string }>;
@@ -752,16 +777,18 @@ export function WilpowerAdmin() {
                     <Plug size={17} />
                   </div>
                   <strong>{availableConnectors} / {totalConnectors}</strong>
-                  <small>Outlet A (GB/T 160kW) & Outlet B (GB/T 160kW)</small>
+                  <small>Wilpower Station 1 (2) &amp; Station 2 (1)</small>
                 </article>
 
-                <article className="wa-metric wa-metric-amber">
+                <article className="wa-metric wa-metric-amber" onClick={() => setView('sessions')} style={{ cursor: 'pointer' }}>
                   <div>
                     <span>ACTIVE SESSIONS</span>
                     <BatteryCharging size={17} />
                   </div>
                   <strong>{overview?.sessions.active ?? 0}</strong>
-                  <small>{(overview?.sessions.kwhDelivered ?? 0).toFixed(2)} kWh delivered live</small>
+                  <small>
+                    {(overview?.sessions.kwhDelivered ?? 0).toFixed(2)} kWh · {formatGhs(overview?.sessions.currentCost ?? 0)} live
+                  </small>
                 </article>
 
                 <article className="wa-metric wa-metric-purple">
@@ -834,6 +861,43 @@ export function WilpowerAdmin() {
                   )}
                 </div>
               </div>
+
+              {(overview?.sessions.activeSessionsList?.length ?? 0) > 0 && (
+                <div className="wa-panel" style={{ marginTop: 18 }}>
+                  <div className="wa-panel-heading">
+                    <div>
+                      <h3>Live Charging Right Now ({overview?.sessions.activeSessionsList?.length})</h3>
+                    </div>
+                    <button type="button" className="wa-inline-button" onClick={() => setView('sessions')}>
+                      <span>All live sessions</span>
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                  <div className="wa-history-table">
+                    <div className="wa-history-row wa-history-head">
+                      <span>Driver</span>
+                      <span>Station &amp; Outlet</span>
+                      <span>Live Usage</span>
+                      <span>Accrued</span>
+                      <span>Battery / Rate</span>
+                    </div>
+                    {overview!.sessions.activeSessionsList!.map((ses) => (
+                      <div className="wa-history-row" key={ses.sessionId}>
+                        <span className="wa-history-driver">
+                          <strong>{ses.driverName}</strong>
+                          <small>{ses.driverPhone || 'RFID / Direct'}</small>
+                        </span>
+                        <span>{ses.stationName} · {ses.connectorLabel}</span>
+                        <span className="is-accent"><strong>{ses.kwhDelivered.toFixed(2)} kWh</strong></span>
+                        <span><strong>{formatGhs(ses.accruedCost)}</strong></span>
+                        <span className="wa-history-time">
+                          {ses.currentSocPercent > 0 ? `${ses.currentSocPercent}% · ` : ''}{ses.currentPowerKw.toFixed(1)} kW
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="wa-panel" style={{ marginTop: 18 }}>
                 <div className="wa-panel-heading">
@@ -1200,6 +1264,28 @@ export function WilpowerAdmin() {
                         </div>
                       </div>
 
+                      {(() => {
+                        const liveForCustomer = (overview?.sessions.activeSessionsList || []).find(
+                          (s) =>
+                            s.driverPhone &&
+                            selectedCustomer.phoneNumber &&
+                            s.driverPhone.replace(/\D/g, '').slice(-9) ===
+                              selectedCustomer.phoneNumber.replace(/\D/g, '').slice(-9)
+                        );
+                        if (!liveForCustomer) return null;
+                        return (
+                          <div className="wa-rate-box" style={{ borderColor: 'rgba(189, 242, 46, 0.45)' }}>
+                            <div className="wa-rate-header">
+                              <strong>Charging Live Now · {liveForCustomer.stationName} ({liveForCustomer.connectorLabel})</strong>
+                              <span>
+                                {liveForCustomer.kwhDelivered.toFixed(2)} kWh delivered · {formatGhs(liveForCustomer.accruedCost)} accrued · {liveForCustomer.currentPowerKw.toFixed(1)} kW
+                                {liveForCustomer.currentSocPercent > 0 ? ` · ${liveForCustomer.currentSocPercent}% battery` : ''}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })()}
+
                       <div className="wa-info-well">
                         <div className="wa-info-row">
                           <span>Account Phone</span>
@@ -1413,7 +1499,11 @@ export function WilpowerAdmin() {
 
               <div className="wa-session-hero">
                 <div>
-                  <h3>{overview?.sessions.active ? '1 session active on network' : 'No active vehicle sessions'}</h3>
+                  <h3>
+                    {overview?.sessions.active
+                      ? `${overview.sessions.active} session${overview.sessions.active === 1 ? '' : 's'} active on network`
+                      : 'No active vehicle sessions'}
+                  </h3>
                   <p>
                     Drivers charge pay-as-you-go from their wallet balance and are billed only for the energy used when charging stops.
                   </p>
@@ -1424,6 +1514,42 @@ export function WilpowerAdmin() {
                   <span>{formatGhs(overview?.sessions.currentCost ?? 0)} accrued</span>
                 </div>
               </div>
+
+              {(overview?.sessions.activeSessionsList?.length ?? 0) > 0 && (
+                <div className="wa-panel" style={{ marginTop: 18 }}>
+                  <div className="wa-panel-heading">
+                    <div>
+                      <h3>Active Vehicles ({overview?.sessions.activeSessionsList?.length})</h3>
+                    </div>
+                  </div>
+                  <div className="wa-history-table">
+                    <div className="wa-history-row wa-history-head">
+                      <span>Driver</span>
+                      <span>Station &amp; Outlet</span>
+                      <span>Live Energy</span>
+                      <span>Live Cost</span>
+                      <span>Power / Battery</span>
+                    </div>
+                    {overview!.sessions.activeSessionsList!.map((ses) => (
+                      <div className="wa-history-row" key={ses.sessionId}>
+                        <span className="wa-history-driver">
+                          <strong>{ses.driverName}</strong>
+                          <small>{ses.driverPhone || 'RFID / Direct'}</small>
+                        </span>
+                        <span>{ses.stationName} · {ses.connectorLabel}</span>
+                        <span className="is-accent"><strong>{ses.kwhDelivered.toFixed(2)} kWh</strong></span>
+                        <span>
+                          <strong>{formatGhs(ses.accruedCost)}</strong>
+                          {ses.preauthHoldAmount > 0 ? <small> (Hold {formatGhs(ses.preauthHoldAmount)})</small> : null}
+                        </span>
+                        <span className="wa-history-time">
+                          {ses.currentPowerKw.toFixed(1)} kW{ses.currentSocPercent > 0 ? ` · ${ses.currentSocPercent}%` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </section>
           )}
 

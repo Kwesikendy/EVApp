@@ -5764,7 +5764,7 @@ app.get("/api/health", (_req, res) => {
     service: "xcharge-ev-backend",
     citrineOsBridge: "CONNECTED",
     ocppVersion: "OCPP 1.6J Edition 2 / 2.0.1",
-    activeSessions: ACTIVE_SESSION ? 1 : 0,
+    activeSessions: Array.from(ACTIVE_SESSIONS.values()).filter((s) => s.status === "Charging").length,
     greenwoodStatus: STATIONS[0]?.isOnline ? "ONLINE" : "OFFLINE",
     database: getActiveDatabaseMode()
   });
@@ -5812,9 +5812,42 @@ app.post("/api/admin/auth/logout", (_req, res) => {
 app.get("/api/admin/overview", requireAdmin, (req, res) => {
   const connectors = STATIONS.flatMap((station) => station.connectors);
   const availableConnectors = STATIONS.filter((station) => station.isOnline).flatMap((station) => station.connectors).filter((connector) => connector.status === "Available").length;
-  const activeSessions = ACTIVE_SESSION ? 1 : 0;
-  const sessionCost = ACTIVE_SESSION?.accruedCost || 0;
+  const allActiveSessions = Array.from(ACTIVE_SESSIONS.values()).filter((s) => s.status === "Charging");
+  const activeSessions = allActiveSessions.length;
+  const sessionCost = Number(
+    allActiveSessions.reduce((sum, s) => sum + Number(s.accruedCost || 0), 0).toFixed(2)
+  );
+  const liveKwhDelivered = Number(
+    allActiveSessions.reduce((sum, s) => sum + Number(s.kwhDelivered || 0), 0).toFixed(2)
+  );
   const allUsers = getAllUsers();
+  const userNameByPhone = /* @__PURE__ */ new Map();
+  for (const u of allUsers) {
+    if (u.phoneNumber) {
+      userNameByPhone.set(normalizeGhanaPhoneNumber(u.phoneNumber), u.displayName || u.phoneNumber);
+    }
+  }
+  const activeSessionsList = allActiveSessions.map((s) => {
+    const normPhone = s.driverPhone ? normalizeGhanaPhoneNumber(s.driverPhone) : "";
+    return {
+      sessionId: s.sessionId,
+      transactionId: s.transactionId,
+      stationId: s.stationId,
+      stationName: s.stationName || (s.stationId === "CL-KSI-002" ? "Wilpower Station 2" : "Wilpower Station 1"),
+      connectorId: s.connectorId,
+      connectorLabel: s.connectorLabel || `Outlet ${s.connectorId === 2 ? "B" : "A"}`,
+      driverPhone: normPhone || s.driverPhone || "",
+      driverName: normPhone && userNameByPhone.get(normPhone) || s.idTag || "Guest / RFID",
+      currentPowerKw: Number((s.currentPowerKw || 0).toFixed(1)),
+      kwhDelivered: Number((s.kwhDelivered || 0).toFixed(2)),
+      currentSocPercent: Math.round(s.currentSocPercent || 0),
+      accruedCost: Number((s.accruedCost || 0).toFixed(2)),
+      preauthHoldAmount: Number((s.preauthHoldAmount || 0).toFixed(2)),
+      elapsedSeconds: s.elapsedSeconds || 0,
+      remainingMinutes: s.remainingMinutes || 0,
+      status: s.status
+    };
+  });
   const recentChargingHistory = allUsers.flatMap(
     (u) => (u.transactions || []).filter((t) => t.type === "CHARGE_SETTLEMENT").map((t) => ({
       id: t.id,
@@ -5880,8 +5913,9 @@ app.get("/api/admin/overview", requireAdmin, (req, res) => {
     sessions: {
       active: activeSessions,
       currentCost: sessionCost,
-      kwhDelivered: ACTIVE_SESSION?.kwhDelivered || 0,
-      activeSession: ACTIVE_SESSION
+      kwhDelivered: liveKwhDelivered,
+      activeSession: allActiveSessions[0] || null,
+      activeSessionsList
     },
     network: {
       health: "ok",

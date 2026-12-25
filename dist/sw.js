@@ -1,5 +1,5 @@
-// Wilpower cache v35 - long-session (>10 min) disconnect fix (PONG timeout, no simulator fallthrough, driverPhone recovery, Node requestTimeout=0, client wake-up & SSE auto-reconnect) + Google Sitemap & Search Console SEO.
-const CACHE_NAME = 'wilpower-pwa-v35';
+// Wilpower cache v36 - fix multi-session Admin Dashboard count, live usage list, and live customer charging banner.
+const CACHE_NAME = 'wilpower-pwa-v36';
 
 const STATIC_ASSETS = [
   '/',
