@@ -1,5 +1,5 @@
-// Wilpower cache v38 - strict dual-gun RemoteStop isolation, power-outage OCPP offline detection + stale session sync, and Charging Complete receipt screen.
-const CACHE_NAME = 'wilpower-pwa-v38';
+// Wilpower cache v39 - prevent offline stations & post-stop trailing MeterValues from showing phantom live charging sessions.
+const CACHE_NAME = 'wilpower-pwa-v39';
 
 const STATIC_ASSETS = [
   '/',

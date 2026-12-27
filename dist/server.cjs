@@ -3293,6 +3293,8 @@ var Ocpp16Engine = class {
     this.sockets = /* @__PURE__ */ new Map();
     this.realHardwareMap = /* @__PURE__ */ new Map();
     this.lastTransactionByConnector = /* @__PURE__ */ new Map();
+    this.stoppedTransactionIds = /* @__PURE__ */ new Map();
+    this.lastLiveMeterValuesAt = /* @__PURE__ */ new Map();
     this.pendingRemoteStops = /* @__PURE__ */ new Map();
     this.offlineGraceTimers = /* @__PURE__ */ new Map();
     this.pingIntervals = /* @__PURE__ */ new Map();
@@ -3328,6 +3330,32 @@ var Ocpp16Engine = class {
     if (Number.isFinite(highestSeen) && highestSeen > this.nextTransactionId) {
       this.nextTransactionId = highestSeen;
     }
+  }
+  markTransactionStopped(rawChargeBoxId, transactionId) {
+    if (!transactionId || !Number.isFinite(transactionId)) return;
+    const id = this.normalizeChargeBoxId(rawChargeBoxId);
+    const now = Date.now();
+    this.stoppedTransactionIds.set(`${id}:${transactionId}`, now);
+    if (this.stoppedTransactionIds.size > 400) {
+      for (const [k, ts] of this.stoppedTransactionIds.entries()) {
+        if (now - ts > 24 * 60 * 60 * 1e3) this.stoppedTransactionIds.delete(k);
+      }
+    }
+  }
+  isTransactionStopped(rawChargeBoxId, transactionId) {
+    if (!transactionId || !Number.isFinite(transactionId)) return false;
+    const id = this.normalizeChargeBoxId(rawChargeBoxId);
+    const ts = this.stoppedTransactionIds.get(`${id}:${transactionId}`);
+    if (!ts) return false;
+    if (Date.now() - ts > 24 * 60 * 60 * 1e3) {
+      this.stoppedTransactionIds.delete(`${id}:${transactionId}`);
+      return false;
+    }
+    return true;
+  }
+  getLastLiveMeterValuesAt(rawChargeBoxId, connectorId) {
+    const id = this.normalizeChargeBoxId(rawChargeBoxId);
+    return this.lastLiveMeterValuesAt.get(`${id}:${connectorId}`) || 0;
   }
   queueRemoteStop(rawChargeBoxId, transactionId) {
     const id = this.normalizeChargeBoxId(rawChargeBoxId);
@@ -3700,23 +3728,34 @@ var Ocpp16Engine = class {
             if (conn) {
               conn.status = status;
               conn.errorCode = errorCode;
+              if (status === "Available" || status === "Faulted" || status === "Unavailable") {
+                conn.currentPowerKw = 0;
+              }
               if (payload.info) conn.info = String(payload.info);
             }
-            if (isRealHardware && (status === "Available" || status === "Faulted")) {
+            if (isRealHardware && (status === "Available" || status === "Faulted" || status === "Unavailable")) {
               const stale = this.ctx.getActiveSession(chargeBoxId, connectorId);
-              if (stale && stale.status === "Charging" && (stale.elapsedSeconds || 0) >= 45 && (stale.currentPowerKw || 0) <= 0.1 && this.ctx.onRemoteStopSession) {
-                console.warn(
-                  `[OCPP Status Sync] Closing stale 0 kW session ${stale.sessionId} on ${chargeBoxId} Outlet ${connectorId} after hardware reported ${status}.`
-                );
-                this.ctx.onRemoteStopSession({
-                  chargeBoxId,
-                  connectorId,
-                  transactionId: stale.transactionId,
-                  idTag: stale.idTag,
-                  reason: status === "Faulted" ? "Other" : "PowerLoss",
-                  meterStopWh: stale.meterStopWh
-                });
-                this.lastTransactionByConnector.delete(`${chargeBoxId}:${connectorId}`);
+              if (stale && stale.status === "Charging" && this.ctx.onRemoteStopSession) {
+                const lastLiveMvAt = this.getLastLiveMeterValuesAt(chargeBoxId, connectorId);
+                const msSinceLiveMv = lastLiveMvAt > 0 ? Date.now() - lastLiveMvAt : Infinity;
+                const elapsedSec = stale.elapsedSeconds || Math.round((Date.now() - (stale.startTime || Date.now())) / 1e3);
+                const shouldClose = status === "Faulted" || status === "Unavailable" || elapsedSec >= 15 && msSinceLiveMv > 15e3 || elapsedSec >= 20 && (stale.currentPowerKw || 0) <= 0.1;
+                if (shouldClose) {
+                  console.warn(
+                    `[OCPP Status Sync] Closing stale session ${stale.sessionId} (tx=${stale.transactionId}) on ${chargeBoxId} Outlet ${connectorId} after hardware reported ${status}.`
+                  );
+                  this.markTransactionStopped(chargeBoxId, stale.transactionId);
+                  this.lastLiveMeterValuesAt.delete(`${chargeBoxId}:${connectorId}`);
+                  this.ctx.onRemoteStopSession({
+                    chargeBoxId,
+                    connectorId,
+                    transactionId: stale.transactionId,
+                    idTag: stale.idTag,
+                    reason: status === "Faulted" ? "Other" : "PowerLoss",
+                    meterStopWh: stale.meterStopWh
+                  });
+                  this.lastTransactionByConnector.delete(`${chargeBoxId}:${connectorId}`);
+                }
               }
             }
           }
@@ -3920,48 +3959,61 @@ var Ocpp16Engine = class {
         if (!active && isRealHardware && station && mvConnectorId && mvTransactionId && (sampledPowerKw !== void 0 && sampledPowerKw > 0.5 || sampledCurrentA !== void 0 && sampledCurrentA > 1) && this.ctx.onRemoteStartSession) {
           const existingMeta = this.txMeta.get(mvTransactionId);
           const ledgerRec = this.ctx.lookupChargerTransaction?.(chargeBoxId, mvConnectorId, mvTransactionId);
-          const lastStart = rhw.lastStartTransaction && (rhw.lastStartTransaction.transactionId === mvTransactionId || rhw.lastStartTransaction.connectorId === mvConnectorId) ? rhw.lastStartTransaction : void 0;
-          const recoveredIdTag = ledgerRec?.idTag || lastStart?.idTag || "RECOVERED";
-          const recoveredStartWh = existingMeta?.meterStartWh || ledgerRec?.meterStartWh || lastStart?.meterStartWh || 0;
-          active = this.ctx.onRemoteStartSession({
-            station,
-            connectorId: mvConnectorId,
-            idTag: recoveredIdTag,
-            transactionId: mvTransactionId
-          });
-          active.isRealHardware = true;
-          if (recoveredStartWh > 0 && (!active.meterStartWh || active.meterStartWh === 0)) {
-            active.meterStartWh = recoveredStartWh;
-          }
-          if (sampledPowerKw !== void 0) active.currentPowerKw = sampledPowerKw;
-          if (sampledVoltageV !== void 0) active.voltageV = sampledVoltageV;
-          if (sampledCurrentA !== void 0) active.currentA = sampledCurrentA;
-          if (sampledSoc !== void 0) active.currentSocPercent = sampledSoc;
-          if (sampledTempC !== void 0) active.temperatureC = sampledTempC;
-          const rawOutletWh = (() => {
-            if (!Array.isArray(payload.meterValue)) return void 0;
-            for (const mv of payload.meterValue) {
-              for (const sv of Array.isArray(mv.sampledValue) ? mv.sampledValue : []) {
-                const loc = String(sv.location || "");
-                if (String(sv.measurand || "Energy.Active.Import.Register") === "Energy.Active.Import.Register" && (!loc || loc === "Outlet")) {
-                  const v = parseFloat(sv.value);
-                  if (!isNaN(v)) return String(sv.unit || "").toLowerCase() === "kwh" ? v * 1e3 : v;
+          const alreadyStopped = this.isTransactionStopped(chargeBoxId, mvTransactionId) || rhw.lastStopTransaction?.transactionId === mvTransactionId || ledgerRec?.status === "STOPPED";
+          const isResidualDischarge = sampledVoltageV !== void 0 && sampledVoltageV < 50;
+          const connObj = station.connectors.find((c) => c.connectorId === mvConnectorId);
+          const connIdleLowPower = (connObj?.status === "Available" || connObj?.status === "Faulted" || connObj?.status === "Unavailable") && (sampledPowerKw ?? 0) < 2;
+          if (alreadyStopped || isResidualDischarge || connIdleLowPower) {
+            console.log(
+              `[OCPP MeterValues Guard] Ignored trailing/post-stop MeterValues for ${chargeBoxId} Outlet ${mvConnectorId} tx=${mvTransactionId} (stopped=${alreadyStopped}, V=${sampledVoltageV ?? "n/a"}, kW=${sampledPowerKw ?? "n/a"}, status=${connObj?.status || "n/a"}).`
+            );
+          } else {
+            const lastStart = rhw.lastStartTransaction && (rhw.lastStartTransaction.transactionId === mvTransactionId || rhw.lastStartTransaction.connectorId === mvConnectorId) ? rhw.lastStartTransaction : void 0;
+            const recoveredIdTag = ledgerRec?.idTag || lastStart?.idTag || "RECOVERED";
+            const recoveredStartWh = existingMeta?.meterStartWh || ledgerRec?.meterStartWh || lastStart?.meterStartWh || 0;
+            active = this.ctx.onRemoteStartSession({
+              station,
+              connectorId: mvConnectorId,
+              idTag: recoveredIdTag,
+              transactionId: mvTransactionId
+            });
+            active.isRealHardware = true;
+            if (recoveredStartWh > 0 && (!active.meterStartWh || active.meterStartWh === 0)) {
+              active.meterStartWh = recoveredStartWh;
+            }
+            if (sampledPowerKw !== void 0) active.currentPowerKw = sampledPowerKw;
+            if (sampledVoltageV !== void 0) active.voltageV = sampledVoltageV;
+            if (sampledCurrentA !== void 0) active.currentA = sampledCurrentA;
+            if (sampledSoc !== void 0) active.currentSocPercent = sampledSoc;
+            if (sampledTempC !== void 0) active.temperatureC = sampledTempC;
+            const rawOutletWh = (() => {
+              if (!Array.isArray(payload.meterValue)) return void 0;
+              for (const mv of payload.meterValue) {
+                for (const sv of Array.isArray(mv.sampledValue) ? mv.sampledValue : []) {
+                  const loc = String(sv.location || "");
+                  if (String(sv.measurand || "Energy.Active.Import.Register") === "Energy.Active.Import.Register" && (!loc || loc === "Outlet")) {
+                    const v = parseFloat(sv.value);
+                    if (!isNaN(v)) return String(sv.unit || "").toLowerCase() === "kwh" ? v * 1e3 : v;
+                  }
                 }
               }
+              return void 0;
+            })();
+            if (rawOutletWh !== void 0 && active.meterStartWh && active.meterStartWh > 0 && rawOutletWh >= active.meterStartWh) {
+              active.kwhDelivered = Number(((rawOutletWh - active.meterStartWh) / 1e3).toFixed(3));
+              active.meterStopWh = Math.round(rawOutletWh);
+              active.accruedCost = Number((active.kwhDelivered * (active.tariffPerKwh || 5)).toFixed(2));
             }
-            return void 0;
-          })();
-          if (rawOutletWh !== void 0 && active.meterStartWh && active.meterStartWh > 0 && rawOutletWh >= active.meterStartWh) {
-            active.kwhDelivered = Number(((rawOutletWh - active.meterStartWh) / 1e3).toFixed(3));
-            active.meterStopWh = Math.round(rawOutletWh);
-            active.accruedCost = Number((active.kwhDelivered * (active.tariffPerKwh || 5)).toFixed(2));
+            this.lastTransactionByConnector.set(`${chargeBoxId}:${mvConnectorId}`, mvTransactionId);
+            this.txMeta.set(mvTransactionId, {
+              connectorId: mvConnectorId,
+              meterStartWh: active.meterStartWh || 0,
+              replay: false
+            });
           }
-          this.lastTransactionByConnector.set(`${chargeBoxId}:${mvConnectorId}`, mvTransactionId);
-          this.txMeta.set(mvTransactionId, {
-            connectorId: mvConnectorId,
-            meterStartWh: active.meterStartWh || 0,
-            replay: false
-          });
+        }
+        if (active && isRealHardware && mvConnectorId && (sampledPowerKw ?? 0) > 0.5 && (sampledVoltageV === void 0 || sampledVoltageV >= 50)) {
+          this.lastLiveMeterValuesAt.set(`${chargeBoxId}:${mvConnectorId}`, Date.now());
         }
         if (active) {
           if (station && mvConnectorId) {
@@ -4008,7 +4060,11 @@ var Ocpp16Engine = class {
           this.lastKnownMeterWh.set(`${chargeBoxId}:${stopMeta.connectorId}`, Math.round(meterStopWh));
         }
         const isReplayStop = Boolean(stopMeta?.replay);
+        if (txId !== void 0) {
+          this.markTransactionStopped(chargeBoxId, txId);
+        }
         if (!isReplayStop && stopMeta?.connectorId) {
+          this.lastLiveMeterValuesAt.delete(`${chargeBoxId}:${stopMeta.connectorId}`);
           const tracked = this.lastTransactionByConnector.get(`${chargeBoxId}:${stopMeta.connectorId}`);
           if (tracked === txId) {
             this.lastTransactionByConnector.delete(`${chargeBoxId}:${stopMeta.connectorId}`);
@@ -5149,6 +5205,17 @@ var FLEET_ACCOUNT = {
   ]
 };
 var ACTIVE_SESSIONS = /* @__PURE__ */ new Map();
+var STATION_OFFLINE_SINCE = /* @__PURE__ */ new Map();
+function isSessionStationOnline(session) {
+  if (!session.isRealHardware) return true;
+  const st = STATIONS.find((s) => s.stationId === session.stationId);
+  return Boolean(st?.isOnline);
+}
+function getLiveOnlineActiveSessions() {
+  return Array.from(ACTIVE_SESSIONS.values()).filter(
+    (s) => s.status === "Charging" && isSessionStationOnline(s)
+  );
+}
 var ACTIVE_SESSION = null;
 var SSE_CLIENTS = /* @__PURE__ */ new Set();
 var lastSseBroadcastMs = 0;
@@ -5188,7 +5255,7 @@ function computeSessionEtaMinutes(session) {
   if (powerKw <= 0.5) return 0;
   if (session.targetKwh && session.targetKwh > 0) {
     const remKwh2 = Math.max(0, session.targetKwh - (session.kwhDelivered || 0));
-    return remKwh2 <= 0.05 ? 1 : Math.max(1, Math.round(remKwh2 / powerKw * 60));
+    return remKwh2 <= 0.05 ? 1 : Math.min(600, Math.max(1, Math.round(remKwh2 / powerKw * 60)));
   }
   const rate = session.tariffPerKwh || 5;
   const profile = session.driverPhone ? getUserProfile(session.driverPhone) : void 0;
@@ -5205,7 +5272,7 @@ function computeSessionEtaMinutes(session) {
   }
   const remKwh = Math.min(batteryRemKwh, walletRemKwh);
   if (!Number.isFinite(remKwh)) return 0;
-  return remKwh <= 0.05 ? 1 : Math.max(1, Math.round(remKwh / powerKw * 60));
+  return remKwh <= 0.05 ? 1 : Math.min(600, Math.max(1, Math.round(remKwh / powerKw * 60)));
 }
 function sessionMapKey(stationId, connectorId) {
   return `${stationId}:${connectorId}`;
@@ -5331,6 +5398,7 @@ function finalizeAndSettleSession(session, reason, meterStopWh) {
     refundedAmount,
     driverName: driverProfile?.displayName
   });
+  ocpp16Engine.markTransactionStopped(finished.stationId, finished.transactionId);
   deleteActiveSession(session);
   broadcastLiveUpdate("session_settled");
   return { session: finished, actualCost: cappedCost, refundedAmount };
@@ -5526,6 +5594,14 @@ var OCPP_LOGS = [
 var SIMULATION_SPEED = 1;
 var REAL_METER_ANCHORS = /* @__PURE__ */ new Map();
 var ORPHAN_HOLD_FIRST_SEEN = /* @__PURE__ */ new Map();
+function lookupChargerTransaction(stationId, connectorId, transactionId) {
+  const recent = listChargerTransactions(120);
+  const byTx = transactionId !== void 0 ? recent.find((t) => t.stationId === stationId && t.transactionId === transactionId) : void 0;
+  const match = byTx || recent.find(
+    (t) => t.stationId === stationId && t.connectorId === connectorId && t.status === "IN_PROGRESS"
+  );
+  return match ? { idTag: match.idTag, meterStartWh: match.meterStartWh, status: match.status } : void 0;
+}
 var ocpp16Engine = new Ocpp16Engine({
   getStations: () => STATIONS,
   getActiveSession: (chargeBoxId, connectorId, transactionId) => chargeBoxId === void 0 && connectorId === void 0 && transactionId === void 0 ? ACTIVE_SESSION : findActiveSession({ chargeBoxId, connectorId, transactionId, strict: true }),
@@ -5535,7 +5611,7 @@ var ocpp16Engine = new Ocpp16Engine({
     const match = byTx || recent.find(
       (t) => t.stationId === stationId && t.connectorId === connectorId && t.status === "IN_PROGRESS"
     );
-    return match ? { idTag: match.idTag, meterStartWh: match.meterStartWh } : void 0;
+    return match ? { idTag: match.idTag, meterStartWh: match.meterStartWh, status: match.status } : void 0;
   },
   onChargerTransactionEvent: (ev) => {
     const stationId = ev.chargeBoxId;
@@ -5668,6 +5744,26 @@ var ocpp16Engine = new Ocpp16Engine({
     console.log(
       `[OCPP Socket] ${ev.type} ${ev.chargeBoxId} (${ev.remoteAddress}) reason=${ev.reason || "n/a"} dur=${ev.durationSeconds ?? 0}s active=${ev.hadActiveSessions ?? 0}`
     );
+    if (ev.type === "WS_CONNECTED") {
+      STATION_OFFLINE_SINCE.delete(ev.chargeBoxId);
+    } else if (ev.type === "WS_DISCONNECTED") {
+      if (ev.reason === "OCPP_HEARTBEAT_TIMEOUT") {
+        STATION_OFFLINE_SINCE.set(ev.chargeBoxId, Date.now());
+        for (const ses of Array.from(ACTIVE_SESSIONS.values())) {
+          if (ses.stationId === ev.chargeBoxId && ses.isRealHardware) {
+            console.warn(
+              `[Offline Session Guard] Settling session ${ses.sessionId} (tx=${ses.transactionId}) on offline ${ev.chargeBoxId} Outlet ${ses.connectorId} after OCPP_HEARTBEAT_TIMEOUT.`
+            );
+            REAL_METER_ANCHORS.delete(ses.sessionId);
+            finalizeAndSettleSession(ses, "PowerLoss", ses.meterStopWh);
+          }
+        }
+      } else if (ev.reason === "STATION_MARKED_OFFLINE") {
+        if (!STATION_OFFLINE_SINCE.has(ev.chargeBoxId)) {
+          STATION_OFFLINE_SINCE.set(ev.chargeBoxId, Date.now());
+        }
+      }
+    }
     broadcastLiveUpdate(ev.type.toLowerCase());
   },
   onRemoteStartSession: ({ station, connectorId, idTag, transactionId }) => {
@@ -5772,9 +5868,23 @@ var ocpp16Engine = new Ocpp16Engine({
 setInterval(() => {
   for (const session of Array.from(ACTIVE_SESSIONS.values())) {
     if (session.status !== "Charging") continue;
-    session.elapsedSeconds += 1;
     const isRealHardwareSession = Boolean(session.isRealHardware) || ocpp16Engine.getConnectedChargePoints().some((cp) => cp.chargeBoxId === session.stationId);
     const currentStation = STATIONS.find((st) => st.stationId === session.stationId);
+    if (isRealHardwareSession && currentStation && !currentStation.isOnline) {
+      const offlineSince = STATION_OFFLINE_SINCE.get(session.stationId) || Date.now();
+      if (!STATION_OFFLINE_SINCE.has(session.stationId)) {
+        STATION_OFFLINE_SINCE.set(session.stationId, offlineSince);
+      }
+      if (Date.now() - offlineSince >= 3e4) {
+        console.warn(
+          `[Offline Session Guard] Auto-settling session ${session.sessionId} (tx=${session.transactionId}) on offline ${session.stationId} Outlet ${session.connectorId} after >30s offline.`
+        );
+        REAL_METER_ANCHORS.delete(session.sessionId);
+        finalizeAndSettleSession(session, "PowerLoss", session.meterStopWh);
+      }
+      continue;
+    }
+    session.elapsedSeconds += 1;
     const connector = currentStation?.connectors.find((c) => c.connectorId === session.connectorId);
     const rate = session.tariffPerKwh || connector?.tariffPerKwh || 5;
     session.tariffPerKwh = rate;
@@ -5837,6 +5947,40 @@ setInterval(() => {
     }
   }
   if (Math.floor(Date.now() / 1e3) % 15 === 0) {
+    const checkNowMs = Date.now();
+    for (const ses of Array.from(ACTIVE_SESSIONS.values())) {
+      if (!ses.isRealHardware) continue;
+      const st = STATIONS.find((s) => s.stationId === ses.stationId);
+      const conn = st?.connectors.find((c) => c.connectorId === ses.connectorId);
+      const ledgerRec = ses.transactionId ? lookupChargerTransaction(ses.stationId, ses.connectorId, ses.transactionId) : void 0;
+      if (ledgerRec?.status === "STOPPED") {
+        console.warn(
+          `[Phantom Session Guard] Purging already-stopped session ${ses.sessionId} (tx=${ses.transactionId}) on ${ses.stationId} Outlet ${ses.connectorId}.`
+        );
+        ocpp16Engine.markTransactionStopped(ses.stationId, ses.transactionId);
+        REAL_METER_ANCHORS.delete(ses.sessionId);
+        if (conn) {
+          conn.status = "Available";
+          conn.currentPowerKw = 0;
+        }
+        deleteActiveSession(ses);
+        broadcastLiveUpdate("phantom_session_purged");
+        continue;
+      }
+      if (st?.isOnline) {
+        const lastAnchorMs = REAL_METER_ANCHORS.get(ses.sessionId)?.atMs || ocpp16Engine.getLastLiveMeterValuesAt(ses.stationId, ses.connectorId) || ses.startTime;
+        const silenceMs = checkNowMs - lastAnchorMs;
+        const connIdle = conn?.status === "Available" || conn?.status === "Faulted" || conn?.status === "Unavailable";
+        if (connIdle && silenceMs > 45e3 || silenceMs > 18e4) {
+          console.warn(
+            `[Stale Session Guard] Closing stale hardware session ${ses.sessionId} (tx=${ses.transactionId}) on ${ses.stationId} Outlet ${ses.connectorId} (conn=${conn?.status}, silent=${Math.round(silenceMs / 1e3)}s).`
+          );
+          REAL_METER_ANCHORS.delete(ses.sessionId);
+          finalizeAndSettleSession(ses, conn?.status === "Faulted" ? "Other" : "PowerLoss", ses.meterStopWh);
+          continue;
+        }
+      }
+    }
     const activePhones = new Set(
       Array.from(ACTIVE_SESSIONS.values()).map((s) => s.driverPhone ? normalizeGhanaPhoneNumber(s.driverPhone) : "").filter(Boolean)
     );
@@ -5882,7 +6026,7 @@ app.get("/api/health", (_req, res) => {
     service: "xcharge-ev-backend",
     citrineOsBridge: "CONNECTED",
     ocppVersion: "OCPP 1.6J Edition 2 / 2.0.1",
-    activeSessions: Array.from(ACTIVE_SESSIONS.values()).filter((s) => s.status === "Charging").length,
+    activeSessions: getLiveOnlineActiveSessions().length,
     greenwoodStatus: STATIONS[0]?.isOnline ? "ONLINE" : "OFFLINE",
     database: getActiveDatabaseMode()
   });
@@ -5930,7 +6074,7 @@ app.post("/api/admin/auth/logout", (_req, res) => {
 app.get("/api/admin/overview", requireAdmin, (req, res) => {
   const connectors = STATIONS.flatMap((station) => station.connectors);
   const availableConnectors = STATIONS.filter((station) => station.isOnline).flatMap((station) => station.connectors).filter((connector) => connector.status === "Available").length;
-  const allActiveSessions = Array.from(ACTIVE_SESSIONS.values()).filter((s) => s.status === "Charging");
+  const allActiveSessions = getLiveOnlineActiveSessions();
   const activeSessions = allActiveSessions.length;
   const sessionCost = Number(
     allActiveSessions.reduce((sum, s) => sum + Number(s.accruedCost || 0), 0).toFixed(2)
@@ -6015,7 +6159,7 @@ app.get("/api/admin/overview", requireAdmin, (req, res) => {
       occupied: connectors.length - availableConnectors
     },
     energy: (() => {
-      const rev = buildChargingRevenueDashboard(allUsers, Array.from(ACTIVE_SESSIONS.values()), "all");
+      const rev = buildChargingRevenueDashboard(allUsers, getLiveOnlineActiveSessions(), "all");
       return {
         totalKwhDispensed: Number((rev.windows.allTime.kwhDelivered + rev.reconciliation.liveAccruingKwh).toFixed(2)),
         totalCompletedSessions: rev.windows.allTime.sessions,
@@ -6054,7 +6198,7 @@ app.get("/api/admin/revenue", requireAdmin, (req, res) => {
   const connectedIds = ocpp16Engine.getConnectedChargePoints().map((cp) => cp.chargeBoxId);
   const payload = buildChargingRevenueDashboard(
     getAllUsers(),
-    Array.from(ACTIVE_SESSIONS.values()),
+    getLiveOnlineActiveSessions(),
     period,
     connectedIds
   );
@@ -6753,17 +6897,17 @@ app.get("/api/session/active", (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const isAdminCaller = Boolean(readAdminSession(req));
   const phone = typeof req.query.phoneNumber === "string" ? req.query.phoneNumber.trim() : typeof req.query.phone === "string" ? req.query.phone.trim() : "";
-  const all = Array.from(ACTIVE_SESSIONS.values());
   let driverSession = null;
+  const onlineAll = getLiveOnlineActiveSessions();
   if (phone) {
     const norm = normalizeGhanaPhoneNumber(phone);
-    driverSession = all.find((ses) => ses.driverPhone && normalizeGhanaPhoneNumber(ses.driverPhone) === norm) || null;
+    driverSession = onlineAll.find((ses) => ses.driverPhone && normalizeGhanaPhoneNumber(ses.driverPhone) === norm) || null;
   } else if (isAdminCaller) {
-    driverSession = all[0] || null;
+    driverSession = onlineAll[0] || null;
   }
   res.json({
     session: driverSession,
-    sessions: isAdminCaller ? all : driverSession ? [driverSession] : []
+    sessions: isAdminCaller ? onlineAll : driverSession ? [driverSession] : []
   });
 });
 app.get("/api/ocpp/status", (req, res) => {
@@ -7552,20 +7696,32 @@ async function hydrateAllStores() {
   await Promise.allSettled([
     initChargerLedgerStore().then(() => {
       ocpp16Engine.seedTransactionCounter(getHighestRecordedTransactionId());
-    }).catch((e) => console.warn("[Startup] chargerLedger:", e?.message || e)),
+    }).catch((e) => console.warn("[Startup] chargerLedger:", e?.message || e)).then(
+      () => initActiveSessionsStore().then((restoredSessions) => {
+        const validSessions = [];
+        for (const ses of restoredSessions) {
+          const ledgerRec = ses.transactionId ? lookupChargerTransaction(ses.stationId, ses.connectorId, ses.transactionId) : void 0;
+          if (ledgerRec?.status === "STOPPED") {
+            console.warn(
+              `[Startup] Purging already-stopped persisted session ${ses.sessionId} (tx=${ses.transactionId}) on ${ses.stationId} Outlet ${ses.connectorId}.`
+            );
+            ocpp16Engine.markTransactionStopped(ses.stationId, ses.transactionId);
+            removePersistedActiveSession(ses.sessionId, validSessions);
+            continue;
+          }
+          validSessions.push(ses);
+          ACTIVE_SESSIONS.set(sessionMapKey(ses.stationId, ses.connectorId), ses);
+          ocpp16Engine.restoreActiveSessionMeta(ses);
+        }
+        syncPrimaryActiveSession();
+      }).catch((e) => console.warn("[Startup] activeSessions:", e?.message || e))
+    ),
     initOcppEventLogStore().then(() => {
       const persistedLogs = toOcppMessages(120);
       if (persistedLogs.length > 0) {
         OCPP_LOGS.splice(0, OCPP_LOGS.length, ...persistedLogs);
       }
-    }).catch((e) => console.warn("[Startup] ocppEventLog:", e?.message || e)),
-    initActiveSessionsStore().then((restoredSessions) => {
-      for (const ses of restoredSessions) {
-        ACTIVE_SESSIONS.set(sessionMapKey(ses.stationId, ses.connectorId), ses);
-        ocpp16Engine.restoreActiveSessionMeta(ses);
-      }
-      syncPrimaryActiveSession();
-    }).catch((e) => console.warn("[Startup] activeSessions:", e?.message || e))
+    }).catch((e) => console.warn("[Startup] ocppEventLog:", e?.message || e))
   ]);
 }
 async function startServer() {

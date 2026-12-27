@@ -572,9 +572,11 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       ]);
 
       let ownerOutletStillCharging = false;
+      let latestStationsList: Station[] = [];
       if (stationRes.ok) {
         const nextStations = await stationRes.json();
         if (Array.isArray(nextStations) && nextStations.length > 0) {
+          latestStationsList = nextStations;
           setStations(nextStations);
           ownerOutletStillCharging = nextStations.some((st: Station) =>
             (st.connectors || []).some(
@@ -607,7 +609,16 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
             localStorage.setItem(ACTIVE_SESSION_CACHE_KEY, JSON.stringify(nextSession.session));
           } catch {}
         } else if (!ownerOutletStillCharging) {
-          nullSessionMissesRef.current += 1;
+          const prevLiveRef = lastLiveSessionRef.current;
+          const prevStationOffline = Boolean(
+            prevLiveRef &&
+              latestStationsList.some(
+                (st) =>
+                  (st.stationId === prevLiveRef.stationId || st.id === prevLiveRef.stationId) &&
+                  st.isOnline === false
+              )
+          );
+          nullSessionMissesRef.current = prevStationOffline ? 3 : nullSessionMissesRef.current + 1;
           if (nullSessionMissesRef.current >= 3) {
             nullSessionMissesRef.current = 3;
             const prevLive = lastLiveSessionRef.current;
@@ -1736,6 +1747,11 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       normalizePhone(activeSession.driverPhone) === normalizePhone(driver.phoneNumber)
   );
 
+  const activeSessionStationObj = activeSession
+    ? stations.find((s) => s.stationId === activeSession.stationId || s.id === activeSession.stationId)
+    : null;
+  const isActiveSessionStationOnline = activeSessionStationObj ? activeSessionStationObj.isOnline !== false : true;
+
   const liveWalletBalance = activeSession
     ? Math.max(
         0,
@@ -2049,7 +2065,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   (s) => s.stationId === activeSession.stationId || s.id === activeSession.stationId
                 ) || selectedStation
               : null;
-            const showLiveChargingStage = Boolean(activeSession && isActiveSessionOwner);
+            const showLiveChargingStage = Boolean(activeSession && isActiveSessionOwner && isActiveSessionStationOnline);
             const showCompletedReceipt = Boolean(!showLiveChargingStage && completedSessionReceipt);
             return (
             <section className={`wp-page ${showLiveChargingStage || showCompletedReceipt ? 'wp-page-studio-live' : ''}`}>
@@ -2666,7 +2682,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
 
         </main>
 
-        {activeSession && isActiveSessionOwner && view !== 'charging' && (
+        {activeSession && isActiveSessionOwner && isActiveSessionStationOnline && view !== 'charging' && (
           <div className="wp-floating-session-bar" role="status" aria-live="polite">
             <button
               type="button"

@@ -97,9 +97,19 @@ const engine = new Ocpp16Engine({
     return m;
   },
   onRemoteStartSession: ({ transactionId }) => {
-    assert.ok(activeSession);
+    if (!activeSession) {
+      throw new Error('PHANTOM_RECONSTRUCTION_CALLED');
+    }
     activeSession.transactionId = transactionId;
     return activeSession;
+  },
+  onRemoteStopSession: ({ transactionId }) => {
+    if (activeSession && (!transactionId || activeSession.transactionId === transactionId)) {
+      const stopped = activeSession;
+      activeSession = null;
+      return { session: stopped, totalCostGhs: stopped.accruedCost };
+    }
+    return { session: null, totalCostGhs: 0 };
   },
   onMeterValuesUpdate: (ses) => {
     if (ses.targetKwh && ses.kwhDelivered >= ses.targetKwh && !ses.autoStopTriggered) {
@@ -291,5 +301,74 @@ engine.touchSocketActivity('CL-KSI-001', false); // simulated proxy PONG without
 engine.checkHeartbeatTimeout(95_000);
 assert.equal(stations[0].isOnline, false, 'Power outage with no OCPP Heartbeat for >95s MUST mark station OFFLINE even if proxy PONGs');
 
-console.log('ALL REAL MAXPOWER OCPP 1.6J METERING, DUAL-GUN ISOLATION & POWER-OUTAGE TESTS PASSED!');
+// 7. Trailing post-stop MeterValues regression test (reproduces CL-KSI-002 tx 98678):
+// After StopTransaction for txA, a trailing MeterValues 700ms later (e.g. 10.8V, 111.5A, 1.2 kW)
+// MUST NEVER reconstruct a phantom active session!
+activeSession = null;
+engine.handleChargePointCall(
+  'CL-KSI-001',
+  'MeterValues',
+  {
+    connectorId: 1,
+    transactionId: txA,
+    meterValue: [
+      {
+        timestamp: new Date().toISOString(),
+        sampledValue: [
+          { value: '102450', measurand: 'Energy.Active.Import.Register', unit: 'Wh', location: 'Outlet' },
+          { value: '10.8', measurand: 'Voltage', unit: 'V', location: 'Outlet' },
+          { value: '111.5', measurand: 'Current.Import', unit: 'A', location: 'Outlet' },
+          { value: '1200', measurand: 'Power.Active.Import', unit: 'W', location: 'Outlet' },
+        ],
+      },
+    ],
+  },
+  'mv-trailing-after-stop',
+  true
+);
+assert.equal(activeSession, null, 'Trailing MeterValues after StopTransaction MUST NEVER resurrect a phantom session!');
+
+// 8. StatusNotification(Available) must close a stale session even if frozen currentPowerKw > 0.1
+activeSession = {
+  sessionId: 'ses-stale-frozen',
+  transactionId: 99901,
+  stationId: 'CL-KSI-001',
+  stationName: 'Wilpower Station 1',
+  chargeBoxId: 'CL-KSI-001',
+  connectorId: 1,
+  connectorLabel: 'Outlet A',
+  connectorType: 'GB/T',
+  idTag: 'WP595749197',
+  userId: '+233595749197',
+  driverPhone: '+233595749197',
+  isFleetSession: false,
+  isRealHardware: true,
+  startTime: Date.now() - 120_000,
+  elapsedSeconds: 120,
+  currentSocPercent: 31,
+  targetSocPercent: 85,
+  currentPowerKw: 1.2,
+  voltageV: 10.8,
+  currentA: 111.5,
+  kwhDelivered: 1.5,
+  meterStartWh: 100000,
+  meterStopWh: 101500,
+  accruedCost: 7.5,
+  tariffPerKwh: 5.0,
+  currency: 'GHS',
+  preauthHoldAmount: 25.0,
+  status: 'Charging',
+  meterValuesLog: [],
+};
+engine.handleChargePointCall(
+  'CL-KSI-001',
+  'StatusNotification',
+  { connectorId: 1, status: 'Available', errorCode: 'NoError' },
+  'status-available-clears-stale',
+  true
+);
+assert.equal(activeSession, null, 'StatusNotification(Available) with no recent live MeterValues must close stale session even if frozen power > 0.1 kW');
+assert.equal(stations[0].connectors[0].currentPowerKw, 0, 'Connector power must reset to 0 kW when Available');
+
+console.log('ALL REAL MAXPOWER OCPP 1.6J METERING, DUAL-GUN ISOLATION, POWER-OUTAGE & PHANTOM-SESSION TESTS PASSED!');
 process.exit(0);
