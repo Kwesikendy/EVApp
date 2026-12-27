@@ -630,14 +630,37 @@ async function sendVerifiedRemoteStop(
   connectorId: number | undefined,
   preferredTxId?: number
 ): Promise<{ accepted: boolean; deliveredViaWebSocket: boolean; usedTxId: number; status?: string }> {
+  // Cross-gun safety barrier: NEVER allow stopping one gun (e.g. Outlet A) to dispatch
+  // a transactionId belonging to another actively charging gun (e.g. Outlet B) on the same station!
+  const otherConnectorTxIds = new Set<number>();
+  if (connectorId !== undefined) {
+    for (const ses of ACTIVE_SESSIONS.values()) {
+      if (ses.stationId === stationId && ses.connectorId !== connectorId && ses.transactionId) {
+        otherConnectorTxIds.add(ses.transactionId);
+      }
+    }
+  }
+
   const candidates: number[] = [];
   const lastKnown = ocpp16Engine.getLastTransactionId(stationId, connectorId);
-  // Prefer the charger's own confirmed transactionId (from StartTransaction / MeterValues) first!
-  if (lastKnown !== undefined && lastKnown > 0) candidates.push(lastKnown);
-  if (preferredTxId !== undefined && preferredTxId > 0 && !candidates.includes(preferredTxId)) {
+  // Prefer the charger's own confirmed transactionId for THIS exact connector first!
+  if (lastKnown !== undefined && lastKnown > 0 && !otherConnectorTxIds.has(lastKnown)) {
+    candidates.push(lastKnown);
+  }
+  if (
+    preferredTxId !== undefined &&
+    preferredTxId > 0 &&
+    !otherConnectorTxIds.has(preferredTxId) &&
+    !candidates.includes(preferredTxId)
+  ) {
     candidates.push(preferredTxId);
   }
-  if (candidates.length === 0) candidates.push(1);
+  if (candidates.length === 0) {
+    console.warn(
+      `[OCPP RemoteStop] No isolated transactionId found for ${stationId} Outlet ${connectorId ?? '?'}; refusing to guess so other guns remain untouched.`
+    );
+    return { accepted: false, deliveredViaWebSocket: false, usedTxId: 0, status: 'NoMatchingTransaction' };
+  }
 
   let deliveredAny = false;
   let lastStatus: string | undefined;
@@ -658,7 +681,7 @@ async function sendVerifiedRemoteStop(
           return { accepted: true, deliveredViaWebSocket: true, usedTxId: txId, status: 'Accepted' };
         }
         console.warn(
-          `[OCPP RemoteStop] Charger ${stationId} returned status="${lastStatus}" for transactionId=${txId}; trying fallback if available.`
+          `[OCPP RemoteStop] Charger ${stationId} Outlet ${connectorId ?? '?'} returned status="${lastStatus}" for transactionId=${txId}; trying fallback if available.`
         );
       }
     } catch (err: any) {
@@ -709,28 +732,33 @@ function checkAndTriggerTargetAutoStop(session: ActiveTelemetrySession): void {
       `[OCPP Auto-Stop] Target reached on ${session.stationId} Outlet ${session.connectorId} (${session.kwhDelivered} kWh / GH₵ ${session.accruedCost}). Sending verified RemoteStopTransaction (tx=${txId}).`
     );
     void sendVerifiedRemoteStop(session.stationId, session.connectorId, session.transactionId).then((res) => {
-      if (!res.accepted) {
+      if (!res.accepted && res.usedTxId > 0) {
         ocpp16Engine.queueRemoteStop(session.stationId, res.usedTxId);
       }
     });
-    // Wait for the charger's real StopTransaction! ONLY settle via fallback if NO live MeterValues power
-    // has been reported for >= 25 seconds (never close the app while the physical machine is still charging!).
+    // Wait for the charger's real StopTransaction! MaxPower sends MeterValues every 30s, so check a 75s window
+    // and never close the driver's Charging screen while the physical gun is still delivering power or balancing near 99%.
     const sessionIdSnap = session.sessionId;
     const checkFallbackClose = () => {
-      const stillOpen = findActiveSession({ sessionId: sessionIdSnap });
+      const stillOpen = findActiveSession({ sessionId: sessionIdSnap, strict: true });
       if (!stillOpen) return;
       const anchor = REAL_METER_ANCHORS.get(sessionIdSnap);
+      const stObj = STATIONS.find((s) => s.stationId === stillOpen.stationId);
+      const connObj = stObj?.connectors.find((c) => c.connectorId === stillOpen.connectorId);
+      const connectorStillBusy = Boolean(
+        connObj && (connObj.status === 'Charging' || connObj.status === 'Finishing' || connObj.status === 'SuspendedEV')
+      );
       const recentLivePower =
-        anchor && Date.now() - anchor.atMs < 25_000 && stillOpen.currentPowerKw > 0.5;
+        (anchor && Date.now() - anchor.atMs < 75_000 && stillOpen.currentPowerKw > 0.1) ||
+        (stObj?.isOnline && connectorStillBusy && stillOpen.currentPowerKw > 0.1);
       if (recentLivePower) {
-        // Machine is still delivering power! Retry RemoteStopTransaction and keep session open so driver keeps Stop button!
         void sendVerifiedRemoteStop(stillOpen.stationId, stillOpen.connectorId, stillOpen.transactionId);
-        setTimeout(checkFallbackClose, 10_000);
+        setTimeout(checkFallbackClose, 15_000);
         return;
       }
       finalizeAndSettleSession(stillOpen, 'Remote');
     };
-    setTimeout(checkFallbackClose, 25_000);
+    setTimeout(checkFallbackClose, 45_000);
   } else if (session.isRealHardware) {
     ocpp16Engine.queueRemoteStop(session.stationId, txId);
     finalizeAndSettleSession(session, 'Remote');
@@ -1919,10 +1947,7 @@ app.get('/api/stations', (req, res) => {
   const isAdminCaller = Boolean(readAdminSession(req));
 
   const normalizeStationAvailability = (st: (typeof STATIONS)[number]) => {
-    const hasActiveOnStation = Array.from(ACTIVE_SESSIONS.values()).some(
-      (ses) => ses.stationId === st.stationId
-    );
-    if (st.isOnline || hasActiveOnStation) {
+    if (st.isOnline) {
       return {
         ...st,
         connectors: st.connectors.map((c) => {
@@ -2760,12 +2785,21 @@ app.post(['/api/ocpp/remote-stop', '/api/charge/stop'], async (req, res) => {
   const isAdminCaller = Boolean(readAdminSession(req));
   const callerNorm = reqPhone ? normalizeGhanaPhoneNumber(reqPhone) : '';
 
-  const activeMatch = findActiveSession({
-    sessionId: reqSessionId || undefined,
-    stationId: reqStationId || undefined,
-    connectorId: reqConnectorId,
-    phoneNumber: reqPhone || undefined,
-  });
+  // STRICT per-session / per-outlet lookup: NEVER fall back to another gun on the same station!
+  const allOpen = Array.from(ACTIVE_SESSIONS.values());
+  let activeMatch: ActiveTelemetrySession | null = null;
+  if (reqSessionId) {
+    activeMatch = allOpen.find((ses) => ses.sessionId === reqSessionId) || null;
+  } else if (reqStationId && reqConnectorId !== undefined) {
+    const resolvedBox =
+      STATIONS.find(
+        (st) => st.stationId === reqStationId || st.id === reqStationId || st.pileNumber === reqStationId
+      )?.stationId || reqStationId;
+    activeMatch = ACTIVE_SESSIONS.get(sessionMapKey(resolvedBox, reqConnectorId)) || null;
+  } else if (callerNorm) {
+    activeMatch =
+      allOpen.find((ses) => ses.driverPhone && normalizeGhanaPhoneNumber(ses.driverPhone) === callerNorm) || null;
+  }
 
   // Strict authorization: ONLY the driver who started this charging session or an admin may stop it
   if (activeMatch && !isAdminCaller) {
@@ -2841,8 +2875,7 @@ app.post(['/api/ocpp/remote-stop', '/api/charge/stop'], async (req, res) => {
   // If the charger briefly disconnected over 4G, queue the stop so it executes the instant it reconnects!
   const stopTxId =
     (station ? ocpp16Engine.getLastTransactionId(station.stationId, activeMatch.connectorId) : undefined) ||
-    activeMatch.transactionId ||
-    1;
+    activeMatch.transactionId;
   let stopAccepted = false;
   if (hasRealSocket && station) {
     const stopRes = await sendVerifiedRemoteStop(
@@ -2852,10 +2885,10 @@ app.post(['/api/ocpp/remote-stop', '/api/charge/stop'], async (req, res) => {
     );
     deliveredViaWebSocket = stopRes.deliveredViaWebSocket;
     stopAccepted = stopRes.accepted;
-    if (!stopAccepted) {
+    if (!stopAccepted && stopRes.usedTxId > 0) {
       ocpp16Engine.queueRemoteStop(station.stationId, stopRes.usedTxId);
     }
-  } else if (station && activeMatch.isRealHardware) {
+  } else if (station && activeMatch.isRealHardware && stopTxId && stopTxId > 0) {
     ocpp16Engine.queueRemoteStop(station.stationId, stopTxId);
   }
 

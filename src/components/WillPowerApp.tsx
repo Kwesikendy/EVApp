@@ -450,6 +450,16 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
     }
   });
   const nullSessionMissesRef = useRef(0);
+  const lastLiveSessionRef = useRef<ActiveSession | null>(activeSession);
+  const [completedSessionReceipt, setCompletedSessionReceipt] = useState<{
+    stationName: string;
+    connectorLabel: string;
+    finalSocPercent: number;
+    kwhDelivered: number;
+    totalCostGhs: number;
+    walletLeftGhs: number;
+    endedAt: string;
+  } | null>(null);
   const [ocppLogs, setOcppLogs] = useState<any[]>([]);
   const [ocppStatus, setOcppStatus] = useState<any>(null);
   const [hmiTab, setHmiTab] = useState<'outletA' | 'outletB' | 'setup'>('outletA');
@@ -570,14 +580,19 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
             (st.connectors || []).some(
               (c) =>
                 c.activeInfo?.isOwner === true &&
-                (c.status === 'Charging' || c.status === 'SuspendedEV' || c.status === 'SuspendedEVSE')
+                (c.status === 'Charging' ||
+                  c.status === 'Finishing' ||
+                  c.status === 'SuspendedEV' ||
+                  c.status === 'SuspendedEVSE')
             )
           );
         }
       }
+      let latestWalletBalance = wallet?.availableBalance ?? 0;
       if (walletRes.ok) {
         const nextWallet = await walletRes.json();
         if (typeof nextWallet?.availableBalance === 'number') {
+          latestWalletBalance = nextWallet.availableBalance;
           setWallet(nextWallet);
         }
       }
@@ -585,6 +600,8 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
         const nextSession = await sessionRes.json();
         if (nextSession?.session) {
           nullSessionMissesRef.current = 0;
+          lastLiveSessionRef.current = nextSession.session;
+          setCompletedSessionReceipt(null);
           setActiveSession(nextSession.session);
           try {
             localStorage.setItem(ACTIVE_SESSION_CACHE_KEY, JSON.stringify(nextSession.session));
@@ -593,6 +610,21 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
           nullSessionMissesRef.current += 1;
           if (nullSessionMissesRef.current >= 3) {
             nullSessionMissesRef.current = 3;
+            const prevLive = lastLiveSessionRef.current;
+            if (prevLive) {
+              setCompletedSessionReceipt({
+                stationName:
+                  prevLive.stationName ||
+                  (prevLive.stationId === 'CL-KSI-002' ? 'Wilpower Station 2' : 'Wilpower Station 1'),
+                connectorLabel: prevLive.connectorLabel || `Outlet ${prevLive.connectorId === 2 ? 'B' : 'A'}`,
+                finalSocPercent: Math.round(prevLive.currentSocPercent || 0),
+                kwhDelivered: Number((prevLive.kwhDelivered || 0).toFixed(2)),
+                totalCostGhs: Number((prevLive.accruedCost || 0).toFixed(2)),
+                walletLeftGhs: Number(latestWalletBalance.toFixed(2)),
+                endedAt: new Date().toISOString(),
+              });
+              lastLiveSessionRef.current = null;
+            }
             setActiveSession(null);
             try {
               localStorage.removeItem(ACTIVE_SESSION_CACHE_KEY);
@@ -1257,7 +1289,25 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
         notify(data.error || 'No active session to stop.');
         return;
       }
+      const completed = data.completedSession || activeSession || lastLiveSessionRef.current;
+      if (completed) {
+        setCompletedSessionReceipt({
+          stationName:
+            completed.stationName ||
+            (completed.stationId === 'CL-KSI-002' ? 'Wilpower Station 2' : 'Wilpower Station 1'),
+          connectorLabel: completed.connectorLabel || `Outlet ${completed.connectorId === 2 ? 'B' : 'A'}`,
+          finalSocPercent: Math.round(completed.currentSocPercent || 0),
+          kwhDelivered: Number((completed.kwhDelivered || 0).toFixed(2)),
+          totalCostGhs: Number((data.actualCost ?? completed.accruedCost ?? 0).toFixed(2)),
+          walletLeftGhs: Number((data.wallet?.availableBalance ?? wallet.availableBalance ?? 0).toFixed(2)),
+          endedAt: new Date().toISOString(),
+        });
+      }
+      lastLiveSessionRef.current = null;
       setActiveSession(null);
+      try {
+        localStorage.removeItem(ACTIVE_SESSION_CACHE_KEY);
+      } catch {}
       if (data.wallet) setWallet(data.wallet);
       refreshPlatform();
       notify(data.message || 'Charging stopped. Unused balance returned to your wallet.');
@@ -2000,9 +2050,10 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                 ) || selectedStation
               : null;
             const showLiveChargingStage = Boolean(activeSession && isActiveSessionOwner);
+            const showCompletedReceipt = Boolean(!showLiveChargingStage && completedSessionReceipt);
             return (
-            <section className={`wp-page ${showLiveChargingStage ? 'wp-page-studio-live' : ''}`}>
-              {!showLiveChargingStage && (
+            <section className={`wp-page ${showLiveChargingStage || showCompletedReceipt ? 'wp-page-studio-live' : ''}`}>
+              {!showLiveChargingStage && !showCompletedReceipt && (
                 <div className="wp-page-header">
                   <div>
                     <h1>Charging stations.</h1>
@@ -2206,6 +2257,92 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                     </div>
                   );
                 })()
+              ) : showCompletedReceipt && completedSessionReceipt ? (
+                <div className="wp-studio-charge">
+                  <div className="wp-studio-charge-head">
+                    <h2>Charging Complete</h2>
+                    <p>
+                      {completedSessionReceipt.stationName} · {completedSessionReceipt.connectorLabel}
+                    </p>
+                    <div className="wp-studio-charge-price">
+                      <span>Total Paid:</span>{' '}
+                      <strong>{formatGhs(completedSessionReceipt.totalCostGhs)}</strong>
+                    </div>
+                    <small className="wp-studio-wallet-sub">
+                      Wallet left: {formatGhs(completedSessionReceipt.walletLeftGhs)} · Unplug your cable when ready
+                    </small>
+                  </div>
+
+                  <div className="wp-studio-ring-wrap" aria-label="Charging complete">
+                    <svg className="wp-studio-ring-svg" viewBox="0 0 280 280">
+                      <circle
+                        cx="140"
+                        cy="140"
+                        r={126}
+                        fill="none"
+                        className="wp-studio-ring-dashed"
+                        strokeWidth="1.6"
+                        strokeDasharray="2 4.5"
+                        strokeLinecap="round"
+                      />
+                      <circle
+                        cx="140"
+                        cy="140"
+                        r={108}
+                        fill="none"
+                        className="wp-studio-ring-progress"
+                        strokeWidth="14"
+                      />
+                      <circle
+                        cx="140"
+                        cy="140"
+                        r={90}
+                        fill="none"
+                        className="wp-studio-ring-dashed"
+                        strokeWidth="1.6"
+                        strokeDasharray="2 4.5"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <img
+                      src="/willpower/ev-topdown-white.jpg"
+                      alt="Charged vehicle"
+                      className="wp-studio-car-topdown"
+                    />
+                  </div>
+
+                  <div className="wp-studio-charge-status">
+                    <strong>
+                      {completedSessionReceipt.finalSocPercent >= 98
+                        ? `Battery Full (${completedSessionReceipt.finalSocPercent}%)`
+                        : completedSessionReceipt.finalSocPercent > 0
+                          ? `Charged to ${completedSessionReceipt.finalSocPercent}%`
+                          : 'Session Finished'}
+                    </strong>
+                  </div>
+
+                  <div className="wp-studio-telemetry-card">
+                    <div>
+                      <span>Energy Added</span>
+                      <strong>
+                        {completedSessionReceipt.kwhDelivered.toFixed(2)} <small>kWh</small>
+                      </strong>
+                    </div>
+                    <i className="wp-studio-telemetry-divider" />
+                    <div>
+                      <span>Wallet Left</span>
+                      <strong>{formatGhs(completedSessionReceipt.walletLeftGhs)}</strong>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="wp-studio-cta"
+                    onClick={() => setCompletedSessionReceipt(null)}
+                  >
+                    Done
+                  </button>
+                </div>
               ) : (
                 <div className="wp-charge-stations-grid">
                   {stations.map((st, idx) => {
@@ -2354,7 +2491,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
               )}
 
               {/* Driver Charging History & Total kWh Summary (hidden during active full-screen charging) */}
-              {!showLiveChargingStage && (() => {
+              {!showLiveChargingStage && !showCompletedReceipt && (() => {
                 const chargingHistory = (wallet.transactions || []).filter(
                   (tx) =>
                     tx.type === 'CHARGE_SETTLEMENT' &&

@@ -1,5 +1,5 @@
-// Wilpower cache v37 - interactive Left in Wallets driver breakdown dropdown with deposits-vs-spent anomaly audit + 500-tx history retention.
-const CACHE_NAME = 'wilpower-pwa-v37';
+// Wilpower cache v38 - strict dual-gun RemoteStop isolation, power-outage OCPP offline detection + stale session sync, and Charging Complete receipt screen.
+const CACHE_NAME = 'wilpower-pwa-v38';
 
 const STATIC_ASSETS = [
   '/',

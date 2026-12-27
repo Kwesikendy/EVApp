@@ -562,6 +562,13 @@ export class Ocpp16Engine {
       if (lastMv && lastMv.connectorId === connectorId && lastMv.transactionId) {
         return lastMv.transactionId;
       }
+      const lastStart = this.rh(id).lastStartTransaction;
+      if (lastStart && lastStart.connectorId === connectorId && lastStart.transactionId) {
+        return lastStart.transactionId;
+      }
+      // STRICT ISOLATION: When a specific outlet/gun was requested, NEVER fall back
+      // to another outlet's transactionId (prevents stopping Outlet A from killing Outlet B).
+      return undefined;
     }
     for (const [k, v] of this.lastTransactionByConnector.entries()) {
       if (k.startsWith(`${id}:`)) return v;
@@ -621,39 +628,45 @@ export class Ocpp16Engine {
     return out;
   }
 
-  public startHeartbeatWatchdog(timeoutMs = 180000) {
+  public startHeartbeatWatchdog(timeoutMs = 95000) {
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
     this.watchdogTimer = setInterval(() => {
       this.checkHeartbeatTimeout(timeoutMs);
     }, 10000);
   }
 
-  public checkHeartbeatTimeout(timeoutMs = 180000) {
+  public checkHeartbeatTimeout(timeoutMs = 95000) {
     for (const t of this.realHardwareMap.values()) {
-      if (!t.hasRealConnection) continue;
-      // Never mark a station offline while its TCP/WebSocket is still actively open
+      const station = this.findStation(t.chargeBoxId);
       const liveSock = this.sockets.get(t.chargeBoxId);
-      if (liveSock && !liveSock.socket.destroyed) {
-        const lastSockMs = new Date(liveSock.lastSeenAt || liveSock.connectedAt).getTime();
-        if (Date.now() - lastSockMs <= timeoutMs) continue;
-      }
-      const last = t.lastSeenAt || t.lastHeartbeat;
+      if (!t.hasRealConnection && !station?.isOnline && !liveSock) continue;
+      // Check REAL OCPP application-level activity (Heartbeat / MeterValues / StatusNotification / BootNotification),
+      // NOT proxy WebSocket PONGs, so a power outage marks the charger Offline within ~95s even if a proxy answers PING.
+      const last = t.lastSeenAt || t.lastHeartbeat || liveSock?.connectedAt;
       if (!last) continue;
       const elapsed = Date.now() - new Date(last).getTime();
       if (elapsed <= timeoutMs) continue;
-      console.warn(`[OCPP Watchdog] Charger ${t.chargeBoxId} silent for ${Math.round(elapsed / 1000)}s (> ${Math.round(timeoutMs / 1000)}s). Cleaning up dead socket & marking offline.`);
+      console.warn(
+        `[OCPP Watchdog] Charger ${t.chargeBoxId} sent no real OCPP messages for ${Math.round(elapsed / 1000)}s (> ${Math.round(timeoutMs / 1000)}s). Marking OFFLINE.`
+      );
       t.hasRealConnection = false;
+      t.socketCount = 0;
       if (liveSock && !liveSock.socket.destroyed) {
-        (liveSock.socket as any).__wpDisconnectReason = 'HEARTBEAT_WATCHDOG_TIMEOUT';
+        (liveSock.socket as any).__wpDisconnectReason = 'OCPP_HEARTBEAT_TIMEOUT';
         try {
           liveSock.socket.destroy();
         } catch {}
       }
       this.sockets.delete(t.chargeBoxId);
-      const station = this.findStation(t.chargeBoxId);
       if (station) {
         station.isOnline = false;
       }
+      this.ctx.onSocketLifecycleEvent?.({
+        type: 'WS_DISCONNECTED',
+        chargeBoxId: t.chargeBoxId,
+        remoteAddress: t.remoteAddress || 'unknown',
+        reason: 'OCPP_HEARTBEAT_TIMEOUT',
+      });
     }
   }
 
@@ -670,7 +683,7 @@ export class Ocpp16Engine {
 
   constructor(ctx: Ocpp16EngineContext) {
     this.ctx = ctx;
-    this.startHeartbeatWatchdog(180000);
+    this.startHeartbeatWatchdog(95000);
   }
 
   public normalizeChargeBoxId(rawId: string): string {
@@ -961,6 +974,32 @@ export class Ocpp16Engine {
               conn.status = status;
               conn.errorCode = errorCode;
               if (payload.info) conn.info = String(payload.info);
+            }
+            // If real hardware explicitly reports Available or Faulted on an outlet that still has
+            // a stale 0 kW active session left over from a power outage / missed StopTransaction,
+            // settle it cleanly so the outlet never stays stuck as "Charging (0 kW)".
+            if (isRealHardware && (status === 'Available' || status === 'Faulted')) {
+              const stale = this.ctx.getActiveSession(chargeBoxId, connectorId);
+              if (
+                stale &&
+                stale.status === 'Charging' &&
+                (stale.elapsedSeconds || 0) >= 45 &&
+                (stale.currentPowerKw || 0) <= 0.1 &&
+                this.ctx.onRemoteStopSession
+              ) {
+                console.warn(
+                  `[OCPP Status Sync] Closing stale 0 kW session ${stale.sessionId} on ${chargeBoxId} Outlet ${connectorId} after hardware reported ${status}.`
+                );
+                this.ctx.onRemoteStopSession({
+                  chargeBoxId,
+                  connectorId,
+                  transactionId: stale.transactionId,
+                  idTag: stale.idTag,
+                  reason: status === 'Faulted' ? 'Other' : 'PowerLoss',
+                  meterStopWh: stale.meterStopWh,
+                });
+                this.lastTransactionByConnector.delete(`${chargeBoxId}:${connectorId}`);
+              }
             }
           }
         }
@@ -1302,6 +1341,18 @@ export class Ocpp16Engine {
           this.lastKnownMeterWh.set(`${chargeBoxId}:${stopMeta.connectorId}`, Math.round(meterStopWh));
         }
         const isReplayStop = Boolean(stopMeta?.replay);
+        if (!isReplayStop && stopMeta?.connectorId) {
+          const tracked = this.lastTransactionByConnector.get(`${chargeBoxId}:${stopMeta.connectorId}`);
+          if (tracked === txId) {
+            this.lastTransactionByConnector.delete(`${chargeBoxId}:${stopMeta.connectorId}`);
+          }
+          if (rhw.lastMeterValues?.transactionId === txId) {
+            rhw.lastMeterValues = null;
+          }
+          if (rhw.lastStartTransaction?.transactionId === txId) {
+            rhw.lastStartTransaction = null;
+          }
+        }
         if (!isReplayStop && this.ctx.onRemoteStopSession) {
           this.ctx.onRemoteStopSession({
             chargeBoxId,
@@ -1918,8 +1969,8 @@ export class Ocpp16Engine {
       station.lastHeartbeat = nowIso;
     }
 
-    // Keep-alive PING every 15s + active PONG/activity watchdog (65s) so half-open 4G NAT sockets
-    // are detected and cleanly cycled instead of silently stalling for 10+ minutes.
+    // Keep-alive PING every 15s + active PONG/activity watchdog (35s) so power outages
+    // and half-open 4G NAT sockets are detected quickly instead of staying "Online" for minutes.
     (socket as any).__wpLastActivityMs = Date.now();
     const pingTimer = setInterval(() => {
       if (socket.destroyed) {
@@ -1927,9 +1978,9 @@ export class Ocpp16Engine {
         return;
       }
       const lastAct = Number((socket as any).__wpLastActivityMs || Date.now());
-      if (Date.now() - lastAct > 65000) {
+      if (Date.now() - lastAct > 35000) {
         console.warn(
-          `[OCPP Socket] ${chargeBoxId} had no PONG/data for ${Math.round((Date.now() - lastAct) / 1000)}s. Closing half-open socket to force fast 4G reconnect.`
+          `[OCPP Socket] ${chargeBoxId} had no PONG/data for ${Math.round((Date.now() - lastAct) / 1000)}s. Closing dead socket.`
         );
         (socket as any).__wpDisconnectReason = 'PING_PONG_TIMEOUT';
         clearInterval(pingTimer);
@@ -2005,9 +2056,9 @@ export class Ocpp16Engine {
         }
         telemetry.socketCount = 0;
 
-        // 45-second grace period during an active charging session (15s when idle) so brief 4G reconnects
-        // during long 10+ minute charges never flip the station offline or break the driver's live screen.
-        const graceMs = activeCount > 0 ? 45000 : 15000;
+        // Short grace period (10s idle / 15s charging) so instant 4G reconnects stay seamless
+        // while a genuine power outage flips Admin Dashboard & Driver App to Offline promptly.
+        const graceMs = activeCount > 0 ? 15000 : 10000;
         const graceTimer = setTimeout(() => {
           this.offlineGraceTimers.delete(chargeBoxId);
           const stillDisconnected = !this.sockets.has(chargeBoxId);
@@ -2017,6 +2068,13 @@ export class Ocpp16Engine {
             if (target) {
               target.isOnline = false;
             }
+            this.ctx.onSocketLifecycleEvent?.({
+              type: 'WS_DISCONNECTED',
+              chargeBoxId,
+              remoteAddress,
+              reason: 'STATION_MARKED_OFFLINE',
+              hadActiveSessions: activeCount,
+            });
           }
         }, graceMs);
         this.offlineGraceTimers.set(chargeBoxId, graceTimer);
@@ -2024,14 +2082,18 @@ export class Ocpp16Engine {
     });
   }
 
-  public touchSocketActivity(rawChargeBoxId: string) {
+  public touchSocketActivity(rawChargeBoxId: string, isOcppFrame = false) {
     const chargeBoxId = this.normalizeChargeBoxId(rawChargeBoxId);
     const nowIso = new Date().toISOString();
     const sock = this.sockets.get(chargeBoxId);
     if (sock) {
-      sock.lastSeenAt = nowIso;
       (sock.socket as any).__wpLastActivityMs = Date.now();
+      if (isOcppFrame) sock.lastSeenAt = nowIso;
     }
+    // Only real OCPP application frames (Heartbeat / MeterValues / StatusNotification / BootNotification)
+    // prove the physical charger cabinet has mains power. WebSocket PONGs keep TCP alive but must NOT
+    // mask a power outage by refreshing station.isOnline or lastHeartbeat.
+    if (!isOcppFrame) return;
     const t = this.rh(chargeBoxId);
     t.hasRealConnection = true;
     t.lastSeenAt = nowIso;
@@ -2239,7 +2301,8 @@ export function attachOcpp16WebSocketServer(httpServer: http.Server, engine: Ocp
           }
         }
 
-        engine.touchSocketActivity(chargeBoxId!);
+        const isOcppDataFrame = opcode === 0x01 || opcode === 0x02 || opcode === 0x00;
+        engine.touchSocketActivity(chargeBoxId!, isOcppDataFrame);
 
         if (opcode === 0x08) {
           const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1005;

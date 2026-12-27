@@ -235,5 +235,61 @@ engine.handleChargePointCall(
 assert.equal(activeSession.kwhDelivered, 0.5, 'Exact consumption after anchor must be 0.500 kWh');
 assert.equal(activeSession.accruedCost, 2.5, 'Exact cost for 0.500 kWh must be GH₵ 2.50');
 
-console.log('ALL REAL MAXPOWER OCPP 1.6J METERING & TARGET-KWH AUTO-STOP TESTS PASSED!');
+// 5. Dual-gun isolation regression test on Station 1 (CL-KSI-001 Outlet A + Outlet B)
+// Stopping Outlet A must NEVER return Outlet B's transactionId!
+const txA = engine.getLastTransactionId('CL-KSI-001', 1);
+assert.ok(txA && txA > 0, 'Outlet A must have its own transactionId');
+engine.handleChargePointCall(
+  'CL-KSI-001',
+  'StartTransaction',
+  {
+    connectorId: 2,
+    idTag: 'WP240000002',
+    meterStart: 200000,
+    timestamp: new Date().toISOString(),
+  },
+  'start-gun-b',
+  true
+);
+const txB = engine.getLastTransactionId('CL-KSI-001', 2);
+assert.ok(txB && txB !== txA, 'Outlet B must have a distinct transactionId from Outlet A');
+assert.equal(engine.getLastTransactionId('CL-KSI-001', 1), txA, 'Outlet A transactionId must stay isolated from Outlet B');
+
+// When Outlet A stops, querying Outlet A must return undefined (NEVER Outlet B's txB!)
+engine.handleChargePointCall(
+  'CL-KSI-001',
+  'StopTransaction',
+  {
+    transactionId: txA,
+    meterStop: 107400,
+    reason: 'Remote',
+    timestamp: new Date().toISOString(),
+  },
+  'stop-gun-a',
+  true
+);
+assert.equal(
+  engine.getLastTransactionId('CL-KSI-001', 1),
+  undefined,
+  'Stopped Outlet A must NEVER fall back to Outlet B transactionId!'
+);
+assert.equal(
+  engine.getLastTransactionId('CL-KSI-001', 2),
+  txB,
+  'Outlet B transactionId must remain active and untouched when Outlet A stops'
+);
+
+// 6. Power-outage offline detection regression test:
+// Raw WebSocket PONG (isOcppFrame=false) must NOT refresh OCPP lastSeenAt or mask a power outage!
+const staleIso = new Date(Date.now() - 120_000).toISOString();
+const rhInternal = (engine as any).realHardwareMap.get('CL-KSI-001');
+rhInternal.lastSeenAt = staleIso;
+rhInternal.lastHeartbeat = staleIso;
+stations[0].lastHeartbeat = staleIso;
+stations[0].isOnline = true;
+engine.touchSocketActivity('CL-KSI-001', false); // simulated proxy PONG without OCPP frame
+engine.checkHeartbeatTimeout(95_000);
+assert.equal(stations[0].isOnline, false, 'Power outage with no OCPP Heartbeat for >95s MUST mark station OFFLINE even if proxy PONGs');
+
+console.log('ALL REAL MAXPOWER OCPP 1.6J METERING, DUAL-GUN ISOLATION & POWER-OUTAGE TESTS PASSED!');
 process.exit(0);
