@@ -3258,23 +3258,59 @@ app.put('/api/user/profile', (req, res) => {
 });
 
 // --- VITE & SERVER STARTUP (WITH NATIVE RFC 6455 OCPP 1.6J WEBSOCKET INGRESS) ---
+async function hydrateAllStores() {
+  // Stage 1: Hydrate user accounts and support tickets concurrently
+  await Promise.allSettled([
+    initUserStore().catch((err: any) => console.warn('[Startup] initUserStore warning:', err?.message || err)),
+    initSupportStore().catch((err: any) => console.warn('[Startup] supportStore:', err?.message || err)),
+  ]);
+  // Stage 2: Initialize the shared ledger MySQL/Postgres pool (depends on getAllUsers() for backfill)
+  try {
+    await initChargingLedgerStore(getAllUsers());
+  } catch (err: any) {
+    console.warn('[Startup] chargingLedger:', err?.message || err);
+  }
+  // Stage 3: Hydrate stores that share getLedgerSqlPools() in parallel
+  await Promise.allSettled([
+    initChargerLedgerStore()
+      .then(() => {
+        ocpp16Engine.seedTransactionCounter(getHighestRecordedTransactionId());
+      })
+      .catch((e) => console.warn('[Startup] chargerLedger:', e?.message || e)),
+    initOcppEventLogStore()
+      .then(() => {
+        const persistedLogs = toOcppMessages(120);
+        if (persistedLogs.length > 0) {
+          OCPP_LOGS.splice(0, OCPP_LOGS.length, ...persistedLogs);
+        }
+      })
+      .catch((e) => console.warn('[Startup] ocppEventLog:', e?.message || e)),
+    initActiveSessionsStore()
+      .then((restoredSessions) => {
+        for (const ses of restoredSessions) {
+          ACTIVE_SESSIONS.set(sessionMapKey(ses.stationId, ses.connectorId), ses);
+          ocpp16Engine.restoreActiveSessionMeta(ses);
+        }
+        syncPrimaryActiveSession();
+      })
+      .catch((e) => console.warn('[Startup] activeSessions:', e?.message || e)),
+  ]);
+}
+
 async function startServer() {
-  await initUserStore();
-  await initChargingLedgerStore(getAllUsers());
-  await initChargerLedgerStore();
-  await initOcppEventLogStore();
-  const persistedLogs = toOcppMessages(120);
-  if (persistedLogs.length > 0) {
-    OCPP_LOGS.splice(0, OCPP_LOGS.length, ...persistedLogs);
+  // Never let a slow remote MySQL handshake stall Render's port-binding health check past 10s
+  // (prevents zero-downtime deploy deadlocks when old & new containers share Hostinger MySQL limits).
+  let hydrated = false;
+  const hydratePromise = hydrateAllStores().then(() => {
+    hydrated = true;
+  });
+  await Promise.race([
+    hydratePromise,
+    new Promise<void>((resolve) => setTimeout(resolve, 10_000)),
+  ]);
+  if (!hydrated) {
+    console.warn('[Startup] Store hydration exceeded 10s; binding HTTP port now while hydration finishes in background.');
   }
-  ocpp16Engine.seedTransactionCounter(getHighestRecordedTransactionId());
-  const restoredSessions = await initActiveSessionsStore();
-  for (const ses of restoredSessions) {
-    ACTIVE_SESSIONS.set(sessionMapKey(ses.stationId, ses.connectorId), ses);
-    ocpp16Engine.restoreActiveSessionMeta(ses);
-  }
-  syncPrimaryActiveSession();
-  await initSupportStore();
   const httpServer = http.createServer(app);
   // Disable Node.js 24's 5-minute requestTimeout so long-lived SSE streams (/api/live/stream)
   // and multi-hour charging sessions are never aborted mid-session.

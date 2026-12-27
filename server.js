@@ -123,7 +123,7 @@ function ensureMysqlPool() {
   const port = Number(cleanEnv(process.env.MYSQL_PORT) || "3306");
   if (url && /^mysql:\/\//i.test(url)) {
     if (!mysqlPool) {
-      mysqlPool = mysql.createPool({ uri: url, waitForConnections: true, connectionLimit: 5 });
+      mysqlPool = mysql.createPool({ uri: url, waitForConnections: true, connectionLimit: 2, connectTimeout: 8e3 });
     }
     return mysqlPool;
   }
@@ -136,7 +136,8 @@ function ensureMysqlPool() {
         password,
         database,
         waitForConnections: true,
-        connectionLimit: 5
+        connectionLimit: 2,
+        connectTimeout: 8e3
       });
     }
     return mysqlPool;
@@ -960,7 +961,7 @@ function ensureMysqlPool2() {
   const port = Number(cleanEnv2(process.env.MYSQL_PORT) || "3306");
   if (url && /^mysql:\/\//i.test(url)) {
     if (!mysqlPool2) {
-      mysqlPool2 = mysql2.createPool({ uri: url, waitForConnections: true, connectionLimit: 4 });
+      mysqlPool2 = mysql2.createPool({ uri: url, waitForConnections: true, connectionLimit: 2, connectTimeout: 8e3 });
     }
     return mysqlPool2;
   }
@@ -973,7 +974,8 @@ function ensureMysqlPool2() {
         password,
         database,
         waitForConnections: true,
-        connectionLimit: 4
+        connectionLimit: 2,
+        connectTimeout: 8e3
       });
     }
     return mysqlPool2;
@@ -2315,7 +2317,7 @@ function ensureMysqlPool3() {
   const port = Number(cleanEnv3(process.env.MYSQL_PORT) || "3306");
   if (url && /^mysql:\/\//i.test(url)) {
     if (!mysqlPool3) {
-      mysqlPool3 = mysql3.createPool({ uri: url, waitForConnections: true, connectionLimit: 4 });
+      mysqlPool3 = mysql3.createPool({ uri: url, waitForConnections: true, connectionLimit: 1, connectTimeout: 8e3 });
     }
     return mysqlPool3;
   }
@@ -2328,7 +2330,8 @@ function ensureMysqlPool3() {
         password,
         database,
         waitForConnections: true,
-        connectionLimit: 4
+        connectionLimit: 1,
+        connectTimeout: 8e3
       });
     }
     return mysqlPool3;
@@ -7502,23 +7505,47 @@ app.put("/api/user/profile", (req, res) => {
   }
   res.json(updated);
 });
+async function hydrateAllStores() {
+  await Promise.allSettled([
+    initUserStore().catch((err) => console.warn("[Startup] initUserStore warning:", err?.message || err)),
+    initSupportStore().catch((err) => console.warn("[Startup] supportStore:", err?.message || err))
+  ]);
+  try {
+    await initChargingLedgerStore(getAllUsers());
+  } catch (err) {
+    console.warn("[Startup] chargingLedger:", err?.message || err);
+  }
+  await Promise.allSettled([
+    initChargerLedgerStore().then(() => {
+      ocpp16Engine.seedTransactionCounter(getHighestRecordedTransactionId());
+    }).catch((e) => console.warn("[Startup] chargerLedger:", e?.message || e)),
+    initOcppEventLogStore().then(() => {
+      const persistedLogs = toOcppMessages(120);
+      if (persistedLogs.length > 0) {
+        OCPP_LOGS.splice(0, OCPP_LOGS.length, ...persistedLogs);
+      }
+    }).catch((e) => console.warn("[Startup] ocppEventLog:", e?.message || e)),
+    initActiveSessionsStore().then((restoredSessions) => {
+      for (const ses of restoredSessions) {
+        ACTIVE_SESSIONS.set(sessionMapKey(ses.stationId, ses.connectorId), ses);
+        ocpp16Engine.restoreActiveSessionMeta(ses);
+      }
+      syncPrimaryActiveSession();
+    }).catch((e) => console.warn("[Startup] activeSessions:", e?.message || e))
+  ]);
+}
 async function startServer() {
-  await initUserStore();
-  await initChargingLedgerStore(getAllUsers());
-  await initChargerLedgerStore();
-  await initOcppEventLogStore();
-  const persistedLogs = toOcppMessages(120);
-  if (persistedLogs.length > 0) {
-    OCPP_LOGS.splice(0, OCPP_LOGS.length, ...persistedLogs);
+  let hydrated = false;
+  const hydratePromise = hydrateAllStores().then(() => {
+    hydrated = true;
+  });
+  await Promise.race([
+    hydratePromise,
+    new Promise((resolve) => setTimeout(resolve, 1e4))
+  ]);
+  if (!hydrated) {
+    console.warn("[Startup] Store hydration exceeded 10s; binding HTTP port now while hydration finishes in background.");
   }
-  ocpp16Engine.seedTransactionCounter(getHighestRecordedTransactionId());
-  const restoredSessions = await initActiveSessionsStore();
-  for (const ses of restoredSessions) {
-    ACTIVE_SESSIONS.set(sessionMapKey(ses.stationId, ses.connectorId), ses);
-    ocpp16Engine.restoreActiveSessionMeta(ses);
-  }
-  syncPrimaryActiveSession();
-  await initSupportStore();
   const httpServer = http.createServer(app);
   httpServer.requestTimeout = 0;
   httpServer.keepAliveTimeout = 65e3;

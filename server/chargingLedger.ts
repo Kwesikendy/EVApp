@@ -65,7 +65,7 @@ function ensureMysqlPool(): mysql.Pool | null {
 
   if (url && /^mysql:\/\//i.test(url)) {
     if (!mysqlPool) {
-      mysqlPool = mysql.createPool({ uri: url, waitForConnections: true, connectionLimit: 4 });
+      mysqlPool = mysql.createPool({ uri: url, waitForConnections: true, connectionLimit: 2, connectTimeout: 8000 });
     }
     return mysqlPool;
   }
@@ -78,7 +78,8 @@ function ensureMysqlPool(): mysql.Pool | null {
         password,
         database,
         waitForConnections: true,
-        connectionLimit: 4,
+        connectionLimit: 2,
+        connectTimeout: 8000,
       });
     }
     return mysqlPool;
