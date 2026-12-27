@@ -25,6 +25,8 @@ import {
   normalizeGhanaPhoneNumber,
   getUserWallet,
   creditUserWallet,
+  issueWalletRefundToUser,
+  debitUserWalletForPaystackRefund,
   setUserWalletBalance,
   holdUserEscrow,
   settleAndReleaseEscrow,
@@ -35,6 +37,7 @@ import {
   initChargingLedgerStore,
   attachChargerReading,
   recordCompletedChargingSession,
+  getAllChargingRecords,
   buildChargingRevenueDashboard,
   type RevenuePeriod,
 } from './server/chargingLedger';
@@ -77,7 +80,16 @@ import {
   isPaystackSignatureValid,
   settlePaystackTransaction,
   verifyPaystackTransaction,
+  createPaystackRefund,
 } from './server/paystack';
+import {
+  initRefundsStore,
+  recordAdminRefund,
+  getAllAdminRefunds,
+  getRefundedAmountForRecord,
+  getRefundedAmountForPaystackRef,
+  getRefundSummary,
+} from './server/refunds';
 import {
   adminDevelopmentInfo,
   authenticateAdmin,
@@ -633,6 +645,19 @@ function finalizeAndSettleSession(
     driverName: driverProfile?.displayName,
   });
 
+  if (finished.isRealHardware && finished.transactionId) {
+    const openLedger = lookupChargerTransaction(finished.stationId, finished.connectorId, finished.transactionId);
+    if (openLedger?.status === 'IN_PROGRESS') {
+      recordChargerStop({
+        stationId: finished.stationId,
+        connectorId: finished.connectorId,
+        transactionId: finished.transactionId,
+        meterStopWh: finished.meterStopWh ?? finished.meterStartWh ?? 0,
+        stoppedAt: new Date().toISOString(),
+        reason: String(reason),
+      });
+    }
+  }
   ocpp16Engine.markTransactionStopped(finished.stationId, finished.transactionId);
   deleteActiveSession(session);
   broadcastLiveUpdate('session_settled');
@@ -1178,7 +1203,10 @@ const ocpp16Engine = new Ocpp16Engine({
       if (m) {
         const phone = `+233${m[1]}`;
         const u = getUserProfile(phone);
-        if (u && (u.heldEscrow || 0) > 0) {
+        const hasOtherLiveSession = Array.from(ACTIVE_SESSIONS.values()).some(
+          (s) => s.driverPhone && normalizeGhanaPhoneNumber(s.driverPhone) === phone
+        );
+        if (u && (u.heldEscrow || 0) > 0 && !hasOtherLiveSession) {
           settleAndReleaseEscrow(phone, 0, u.heldEscrow, {
             sessionId: `fault-release-${transactionId || Date.now()}`,
             kwhDelivered: 0,
@@ -1355,7 +1383,7 @@ setInterval(() => {
     );
     const openChargerTxTags = new Set(
       listChargerTransactions(60)
-        .filter((t) => t.status === 'IN_PROGRESS' && t.idTag)
+        .filter((t) => t.status === 'IN_PROGRESS' && t.idTag && STATIONS.some((st) => st.stationId === t.stationId && st.isOnline))
         .map((t) => String(t.idTag))
     );
     const anyChargerActivelyCharging = STATIONS.some((st) =>
@@ -1374,7 +1402,7 @@ setInterval(() => {
       const hasOpenChargerTx = openChargerTxTags.has(userIdTag);
       const hasLiveSession = activePhones.has(phone);
       // NEVER release escrow while a live session or open charger transaction exists for this driver
-      if ((u.heldEscrow || 0) > 0 && !hasLiveSession && !hasOpenChargerTx && !anyChargerActivelyCharging) {
+      if ((u.heldEscrow || 0) > 0 && !hasLiveSession && !hasOpenChargerTx) {
         const firstSeen = ORPHAN_HOLD_FIRST_SEEN.get(phone);
         if (!firstSeen) {
           ORPHAN_HOLD_FIRST_SEEN.set(phone, nowMs);
@@ -1562,7 +1590,7 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
       occupied: connectors.length - availableConnectors,
     },
     energy: (() => {
-      const rev = buildChargingRevenueDashboard(allUsers, getLiveOnlineActiveSessions(), 'all');
+      const rev = buildChargingRevenueDashboard(allUsers, getLiveOnlineActiveSessions(), 'all', [], getAllAdminRefunds());
       return {
         totalKwhDispensed: Number((rev.windows.allTime.kwhDelivered + rev.reconciliation.liveAccruingKwh).toFixed(2)),
         totalCompletedSessions: rev.windows.allTime.sessions,
@@ -1605,7 +1633,8 @@ app.get('/api/admin/revenue', requireAdmin, (req, res) => {
     getAllUsers(),
     getLiveOnlineActiveSessions(),
     period,
-    connectedIds
+    connectedIds,
+    getAllAdminRefunds()
   );
   res.json({
     ...payload,
@@ -1614,8 +1643,227 @@ app.get('/api/admin/revenue', requireAdmin, (req, res) => {
       recent: listChargerTransactions(120),
       batches: listImportBatches(),
     },
+    refunds: getAllAdminRefunds().slice(0, 120),
+    refundSummary: getRefundSummary(),
   });
 });
+
+// ==========================================
+// ADMIN REFUND SYSTEM (WALLET REFUND + PAYSTACK MOMO/CARD REVERSAL)
+// ==========================================
+app.get('/api/admin/refunds', requireAdmin, (_req, res) => {
+  res.json({
+    refunds: getAllAdminRefunds().slice(0, 200),
+    summary: getRefundSummary(),
+  });
+});
+
+app.post(
+  '/api/admin/refunds/wallet',
+  requireAdminRole('super_admin', 'network_operator', 'finance_manager'),
+  (req, res) => {
+    const admin = readAdminSession(req);
+    const rawPhone = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber.trim() : '';
+    const amountGhs = Number(req.body?.amountGhs ?? req.body?.amount);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 180) : '';
+    const recordId = typeof req.body?.recordId === 'string' ? req.body.recordId.trim() : undefined;
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : undefined;
+    const stationName = typeof req.body?.stationName === 'string' ? req.body.stationName.trim() : undefined;
+
+    if (!rawPhone) {
+      return res.status(400).json({ error: 'Driver phone number is required.' });
+    }
+    if (!Number.isFinite(amountGhs) || amountGhs <= 0 || amountGhs > 50000) {
+      return res.status(400).json({ error: 'Enter a valid refund amount between GH₵ 0.01 and GH₵ 50,000.' });
+    }
+    if (reason.length < 4) {
+      return res.status(400).json({ error: 'Please enter a short reason for this refund (at least 4 characters).' });
+    }
+
+    const user = getUserProfile(rawPhone);
+    if (!user) {
+      return res.status(404).json({ error: 'Customer account not found.' });
+    }
+
+    const safeAmt = Number(amountGhs.toFixed(2));
+    let resolvedStation = stationName;
+
+    // If refunding a specific charging session/record, enforce strict <= 100% cap to prevent double/over-refunding
+    if (recordId || sessionId) {
+      const matchedRec = getAllChargingRecords().find(
+        (r) =>
+          (recordId && r.id === recordId) ||
+          (sessionId && (r.sessionId === sessionId || r.reference === sessionId))
+      );
+      const matchedTx = !matchedRec
+        ? (user.transactions || []).find(
+            (t) =>
+              t.type === 'CHARGE_SETTLEMENT' &&
+              ((recordId && (t.id === recordId || `tx-${t.reference || t.id}` === recordId)) ||
+                (sessionId && (t.reference === sessionId || t.id === sessionId)))
+          )
+        : undefined;
+      const originalAmount = matchedRec
+        ? Number(matchedRec.amountGhs || 0)
+        : matchedTx
+        ? Number(matchedTx.amount || 0)
+        : undefined;
+      if (originalAmount !== undefined && originalAmount > 0) {
+        const alreadyRefunded = getRefundedAmountForRecord(
+          matchedRec?.id || recordId,
+          matchedRec?.sessionId || sessionId
+        );
+        const remainingRefundable = Number(Math.max(0, originalAmount - alreadyRefunded).toFixed(2));
+        if (remainingRefundable <= 0) {
+          return res.status(409).json({
+            error: `This charging session (GH₵ ${originalAmount.toFixed(2)}) has already been fully refunded.`,
+          });
+        }
+        if (safeAmt > remainingRefundable + 0.001) {
+          return res.status(400).json({
+            error: `Maximum refundable amount for this session is GH₵ ${remainingRefundable.toFixed(2)} (already refunded GH₵ ${alreadyRefunded.toFixed(2)} of GH₵ ${originalAmount.toFixed(2)}).`,
+          });
+        }
+      }
+      if (!resolvedStation) {
+        resolvedStation = matchedRec?.stationName || matchedTx?.stationName;
+      }
+    }
+
+    try {
+      const refCode = `RFD-WLT-${Date.now().toString(36).toUpperCase()}`;
+      const updatedUser = issueWalletRefundToUser(
+        user.phoneNumber,
+        safeAmt,
+        reason,
+        refCode,
+        resolvedStation
+      );
+      const refundRecord = recordAdminRefund({
+        refundType: 'WALLET_REFUND',
+        driverPhone: updatedUser.phoneNumber,
+        driverName: updatedUser.displayName || updatedUser.phoneNumber,
+        amountGhs: safeAmt,
+        reason,
+        sourceRecordId: recordId,
+        sourceSessionId: sessionId,
+        stationName: resolvedStation,
+        adminName: admin?.displayName || 'Admin',
+        adminEmail: admin?.email || 'admin@wilpowerevhub.com',
+        status: 'COMPLETED',
+      });
+      broadcastLiveUpdate('admin_refund');
+      return res.json({
+        success: true,
+        refund: refundRecord,
+        user: updatedUser,
+        message: `Refunded GH₵ ${safeAmt.toFixed(2)} to ${updatedUser.displayName || updatedUser.phoneNumber}'s Wilpower wallet.`,
+      });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Unable to process wallet refund.' });
+    }
+  }
+);
+
+app.post(
+  '/api/admin/refunds/paystack',
+  requireAdminRole('super_admin', 'network_operator', 'finance_manager'),
+  async (req, res) => {
+    const admin = readAdminSession(req);
+    const rawPhone = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber.trim() : '';
+    const paystackReference =
+      typeof req.body?.paystackReference === 'string' ? req.body.paystackReference.trim() : '';
+    const amountGhs = Number(req.body?.amountGhs ?? req.body?.amount);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 180) : '';
+
+    if (!rawPhone || !paystackReference) {
+      return res.status(400).json({ error: 'Driver phone number and Paystack payment reference are required.' });
+    }
+    if (!Number.isFinite(amountGhs) || amountGhs <= 0 || amountGhs > 50000) {
+      return res.status(400).json({ error: 'Enter a valid refund amount between GH₵ 0.01 and GH₵ 50,000.' });
+    }
+    if (reason.length < 4) {
+      return res.status(400).json({ error: 'Please enter a short reason for this Paystack refund.' });
+    }
+
+    const user = getUserProfile(rawPhone);
+    if (!user) {
+      return res.status(404).json({ error: 'Customer account not found.' });
+    }
+
+    const safeAmt = Number(amountGhs.toFixed(2));
+    const origTopup = (user.transactions || []).find(
+      (t) => t.type === 'TOPUP' && t.reference === paystackReference
+    );
+    if (!origTopup) {
+      return res.status(404).json({ error: 'Original Paystack deposit was not found on this customer account.' });
+    }
+    if (/^ADMIN-(ADJ|CREDIT)/i.test(paystackReference)) {
+      return res.status(400).json({
+        error: 'Manual admin credits cannot be reversed via Paystack. Adjust the wallet balance instead.',
+      });
+    }
+
+    const alreadyReversed = getRefundedAmountForPaystackRef(paystackReference);
+    const maxForTopup = Number(Math.max(0, Number(origTopup.amount || 0) - alreadyReversed).toFixed(2));
+    if (maxForTopup <= 0) {
+      return res.status(409).json({ error: 'This Paystack payment has already been fully refunded.' });
+    }
+    if (safeAmt > maxForTopup + 0.001) {
+      return res.status(400).json({
+        error: `Maximum Paystack refund for this deposit is GH₵ ${maxForTopup.toFixed(2)}.`,
+      });
+    }
+
+    const availableWallet = Number(Math.max(0, Number(user.walletBalance || 0)).toFixed(2));
+    if (safeAmt > availableWallet + 0.001) {
+      return res.status(400).json({
+        error: `Driver only has GH₵ ${availableWallet.toFixed(2)} available in their wallet. You can only reverse up to GH₵ ${availableWallet.toFixed(2)} back to MoMo/Card (or refund a disputed charging session to their wallet first).`,
+      });
+    }
+
+    try {
+      const psRes = await createPaystackRefund({
+        transactionReference: paystackReference,
+        amountGhs: safeAmt,
+        customerNote: `Wilpower Refund: ${reason}`,
+        merchantNote: `Admin ${admin?.email || 'admin'} refunded ${user.phoneNumber}: ${reason}`,
+      });
+      const refCode = `RFD-PS-${psRes.refundId}`;
+      const updatedUser = debitUserWalletForPaystackRefund(
+        user.phoneNumber,
+        safeAmt,
+        `${reason} (Ref: ${paystackReference})`,
+        refCode
+      );
+      const refundRecord = recordAdminRefund({
+        refundType: 'PAYSTACK_REVERSAL',
+        driverPhone: updatedUser.phoneNumber,
+        driverName: updatedUser.displayName || updatedUser.phoneNumber,
+        amountGhs: safeAmt,
+        reason,
+        paystackReference,
+        paystackRefundId: psRes.refundId,
+        adminName: admin?.displayName || 'Admin',
+        adminEmail: admin?.email || 'admin@wilpowerevhub.com',
+        status: psRes.status === 'processed' ? 'COMPLETED' : 'PENDING_PAYSTACK',
+      });
+      broadcastLiveUpdate('admin_refund');
+      return res.json({
+        success: true,
+        refund: refundRecord,
+        paystack: psRes,
+        user: updatedUser,
+        message: `Submitted Paystack refund of GH₵ ${safeAmt.toFixed(2)} back to MoMo / Card (Paystack Refund #${psRes.refundId}) and deducted from driver wallet.`,
+      });
+    } catch (err: any) {
+      return res.status(502).json({
+        error: err?.message || 'Paystack declined the refund request. Driver wallet was not changed.',
+      });
+    }
+  }
+);
+
 
 // Historical import: display-only records from an authorized source. Never touches wallets or SMS.
 app.post('/api/admin/charger-ledger/import', requireAdmin, (req, res) => {
@@ -3427,6 +3675,7 @@ async function hydrateAllStores() {
         }
       })
       .catch((e) => console.warn('[Startup] ocppEventLog:', e?.message || e)),
+    initRefundsStore().catch((e) => console.warn('[Startup] refundsStore:', e?.message || e)),
   ]);
 }
 

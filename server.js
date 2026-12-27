@@ -4,8 +4,8 @@ import { createRequire } from 'module'; const require = createRequire(import.met
 import "dotenv/config";
 import http from "http";
 import express from "express";
-import path8 from "path";
-import fs8 from "fs";
+import path9 from "path";
+import fs9 from "fs";
 
 // server/auth.ts
 import { Pool } from "pg";
@@ -684,6 +684,74 @@ function creditUserWallet(phoneNumber, amount, description, reference, provider,
   saveUsersToDisk();
   return user;
 }
+function issueWalletRefundToUser(phoneNumber, amountGhs, reason, reference, stationName) {
+  const safeAmount = Math.max(0, +Number(amountGhs || 0).toFixed(2));
+  if (safeAmount <= 0) {
+    throw new Error("Refund amount must be greater than GH\u20B5 0.00.");
+  }
+  const norm = normalizeGhanaPhoneNumber(phoneNumber);
+  const user = USERS_DB.get(norm) || findUserByAccountOrPaymentPhone(phoneNumber);
+  if (!user) {
+    throw new Error(`No registered Wilpower account found for ${norm}.`);
+  }
+  if (!user.transactions) user.transactions = [];
+  if (reference && user.transactions.some((t) => t.reference === reference && t.type === "ADMIN_REFUND")) {
+    return user;
+  }
+  const baseBalance = Math.max(0, Number(user.walletBalance || 0));
+  user.walletBalance = +(baseBalance + safeAmount).toFixed(2);
+  user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  user.transactions.unshift({
+    id: `rfd-${Date.now()}-${Math.floor(Math.random() * 1e3)}`,
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    amount: safeAmount,
+    type: "ADMIN_REFUND",
+    status: "SUCCESS",
+    provider: user.defaultPaymentMethod === "MASTERCARD" ? "CARD" : "MOMO",
+    reference,
+    description: `Refund: ${reason}`,
+    stationName
+  });
+  if (user.transactions.length > 500) user.transactions.splice(500);
+  saveUsersToDisk();
+  return user;
+}
+function debitUserWalletForPaystackRefund(phoneNumber, amountGhs, reason, reference) {
+  const safeAmount = Math.max(0, +Number(amountGhs || 0).toFixed(2));
+  if (safeAmount <= 0) {
+    throw new Error("Refund amount must be greater than GH\u20B5 0.00.");
+  }
+  const norm = normalizeGhanaPhoneNumber(phoneNumber);
+  const user = USERS_DB.get(norm) || findUserByAccountOrPaymentPhone(phoneNumber);
+  if (!user) {
+    throw new Error(`No registered Wilpower account found for ${norm}.`);
+  }
+  if (!user.transactions) user.transactions = [];
+  if (reference && user.transactions.some((t) => t.reference === reference && t.type === "PAYSTACK_REFUND")) {
+    return user;
+  }
+  const baseBalance = Math.max(0, Number(user.walletBalance || 0));
+  if (safeAmount > baseBalance + 1e-3) {
+    throw new Error(
+      `Cannot reverse GH\u20B5 ${safeAmount.toFixed(2)} to MoMo/Card because the driver only has GH\u20B5 ${baseBalance.toFixed(2)} available in their wallet.`
+    );
+  }
+  user.walletBalance = Math.max(0, +(baseBalance - safeAmount).toFixed(2));
+  user.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  user.transactions.unshift({
+    id: `psrfd-${Date.now()}-${Math.floor(Math.random() * 1e3)}`,
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    amount: safeAmount,
+    type: "PAYSTACK_REFUND",
+    status: "SUCCESS",
+    provider: user.defaultPaymentMethod === "MASTERCARD" ? "CARD" : "MOMO",
+    reference,
+    description: `Refunded to MoMo / Card: ${reason}`
+  });
+  if (user.transactions.length > 500) user.transactions.splice(500);
+  saveUsersToDisk();
+  return user;
+}
 function holdUserEscrow(phoneNumber, holdAmount, stationName) {
   if (!phoneNumber || !phoneNumber.trim()) {
     return {
@@ -1288,7 +1356,7 @@ function getPeriodStartMs(period, nowMs) {
   }
   return 0;
 }
-function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all", connectedStationIds = []) {
+function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all", connectedStationIds = [], refundRecords = []) {
   const nowMs = Date.now();
   const todayStartMs = getPeriodStartMs("today", nowMs);
   const weekStartMs = getPeriodStartMs("7d", nowMs);
@@ -1354,11 +1422,19 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
   const todaySummary = summarize(filterByStart(todayStartMs));
   const weekSummary = summarize(filterByStart(weekStartMs));
   const monthSummary = summarize(filterByStart(monthStartMs));
+  const isAdminTopupTx = (t) => /^ADMIN-(ADJ|CREDIT)/i.test(String(t.reference || "")) || /admin (balance|credit|adjustment|recovery)/i.test(String(t.description || ""));
   let totalWalletDepositsGhs = 0;
   let periodWalletDepositsGhs = 0;
+  let totalPaystackDepositsGhs = 0;
+  let periodPaystackDepositsGhs = 0;
+  let totalAdminCreditsGhs = 0;
   let totalDepositsCount = 0;
   let totalCustomerAvailableGhs = 0;
   let totalCustomerHeldGhs = 0;
+  let adminWalletRefundsGhs = 0;
+  let periodAdminWalletRefundsGhs = 0;
+  let paystackReversalsGhs = 0;
+  let periodPaystackReversalsGhs = 0;
   const userNameMap = /* @__PURE__ */ new Map();
   for (const u of allUsers) {
     const key = normalizeGhanaPhoneNumber(u.phoneNumber);
@@ -1366,14 +1442,46 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
     totalCustomerAvailableGhs += Math.max(0, Number(u.walletBalance || 0));
     totalCustomerHeldGhs += Math.max(0, Number(u.heldEscrow || 0));
     for (const tx of u.transactions || []) {
-      if (tx.type === "TOPUP") {
+      const txMs = new Date(tx.timestamp).getTime();
+      const inPeriod = selectedStartMs === 0 || txMs >= selectedStartMs;
+      if (tx.type === "TOPUP" && tx.status !== "FAILED") {
         const amt = Number(tx.amount || 0);
         totalWalletDepositsGhs += amt;
         totalDepositsCount += 1;
-        if (selectedStartMs === 0 || new Date(tx.timestamp).getTime() >= selectedStartMs) {
-          periodWalletDepositsGhs += amt;
+        if (inPeriod) periodWalletDepositsGhs += amt;
+        if (isAdminTopupTx(tx)) {
+          totalAdminCreditsGhs += amt;
+        } else {
+          totalPaystackDepositsGhs += amt;
+          if (inPeriod) periodPaystackDepositsGhs += amt;
         }
+      } else if (tx.type === "ADMIN_REFUND" && tx.status !== "FAILED") {
+        const amt = Number(tx.amount || 0);
+        adminWalletRefundsGhs += amt;
+        if (inPeriod) periodAdminWalletRefundsGhs += amt;
+      } else if (tx.type === "PAYSTACK_REFUND" && tx.status !== "FAILED") {
+        const amt = Number(tx.amount || 0);
+        paystackReversalsGhs += amt;
+        if (inPeriod) periodPaystackReversalsGhs += amt;
       }
+    }
+  }
+  const refundedByRecordId = /* @__PURE__ */ new Map();
+  const refundedBySessionId = /* @__PURE__ */ new Map();
+  for (const rf of refundRecords) {
+    if (rf.refundType !== "WALLET_REFUND") continue;
+    const amt = Number(rf.amountGhs || 0);
+    if (rf.sourceRecordId) {
+      refundedByRecordId.set(
+        rf.sourceRecordId,
+        Number(((refundedByRecordId.get(rf.sourceRecordId) || 0) + amt).toFixed(2))
+      );
+    }
+    if (rf.sourceSessionId) {
+      refundedBySessionId.set(
+        rf.sourceSessionId,
+        Number(((refundedBySessionId.get(rf.sourceSessionId) || 0) + amt).toFixed(2))
+      );
     }
   }
   const liveAccruingGhs = Number(
@@ -1507,10 +1615,17 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
       topups.filter((t) => !isAdminTx(t)).reduce((s, t) => s + Number(t.amount || 0), 0).toFixed(2)
     );
     const totalDepositsGhs = Number((paystackDepositsGhs + adminCreditsGhs).toFixed(2));
+    const walletRefundsGhs = Number(
+      txs.filter((t) => t.type === "ADMIN_REFUND" && t.status !== "FAILED").reduce((s, t) => s + Number(t.amount || 0), 0).toFixed(2)
+    );
+    const paystackReversalsUserGhs = Number(
+      txs.filter((t) => t.type === "PAYSTACK_REFUND" && t.status !== "FAILED").reduce((s, t) => s + Number(t.amount || 0), 0).toFixed(2)
+    );
     const txSpent = txs.filter((t) => t.type === "CHARGE_SETTLEMENT" && !/^STMT-rejected-/i.test(t.reference || "")).reduce((s, t) => s + Number(t.amount || 0), 0);
     const totalSpentGhs = Number(Math.max(txSpent, allTimeSpentByPhone.get(key) || 0).toFixed(2));
-    const expectedBalanceGhs = Number(Math.max(0, totalDepositsGhs - totalSpentGhs).toFixed(2));
-    const diffGhs = Number((totalLeftGhs - (totalDepositsGhs - totalSpentGhs)).toFixed(2));
+    const netExpectedRaw = totalDepositsGhs + walletRefundsGhs - totalSpentGhs - paystackReversalsUserGhs;
+    const expectedBalanceGhs = Number(Math.max(0, netExpectedRaw).toFixed(2));
+    const diffGhs = Number((totalLeftGhs - netExpectedRaw).toFixed(2));
     const hasStuckHold = heldEscrowGhs > 0 && !activePhoneSet.has(key);
     return {
       driverPhone: u.phoneNumber,
@@ -1520,6 +1635,8 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
       totalLeftGhs,
       paystackDepositsGhs,
       adminCreditsGhs,
+      walletRefundsGhs,
+      paystackReversalsGhs: paystackReversalsUserGhs,
       totalDepositsGhs,
       totalSpentGhs,
       expectedBalanceGhs,
@@ -1536,6 +1653,7 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
     for (const tx of u.transactions || []) {
       const amt = Number(tx.amount || 0);
       if (tx.type === "TOPUP") {
+        const isAdminCr = isAdminTopupTx(tx);
         moneyTrail.push({
           id: tx.id,
           timestamp: tx.timestamp,
@@ -1543,10 +1661,37 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
           driverPhone: u.phoneNumber,
           eventType: "DEPOSIT",
           direction: "IN",
-          routeLabel: "Paystack -> Driver Wallet",
+          routeLabel: isAdminCr ? "Admin Credit -> Driver Wallet" : "Paystack -> Driver Wallet",
           amountGhs: Number(amt.toFixed(2)),
           reference: tx.reference,
-          detail: tx.description || "Wallet deposit"
+          detail: tx.description || (isAdminCr ? "Admin wallet credit" : "Wallet deposit")
+        });
+      } else if (tx.type === "ADMIN_REFUND") {
+        totalRefundedToWalletsGhs += amt;
+        moneyTrail.push({
+          id: tx.id,
+          timestamp: tx.timestamp,
+          driverName: name,
+          driverPhone: u.phoneNumber,
+          eventType: "REFUND_RETURNED",
+          direction: "REFUND",
+          routeLabel: "Admin Refund -> Driver Wallet",
+          amountGhs: Number(amt.toFixed(2)),
+          reference: tx.reference,
+          detail: tx.description || "Admin wallet refund"
+        });
+      } else if (tx.type === "PAYSTACK_REFUND") {
+        moneyTrail.push({
+          id: tx.id,
+          timestamp: tx.timestamp,
+          driverName: name,
+          driverPhone: u.phoneNumber,
+          eventType: "REFUND_RETURNED",
+          direction: "REFUND",
+          routeLabel: "Driver Wallet -> Paystack MoMo / Card",
+          amountGhs: Number(amt.toFixed(2)),
+          reference: tx.reference,
+          detail: tx.description || "Refunded to MoMo / Card via Paystack"
         });
       } else if (tx.type === "PREAUTH_HOLD") {
         moneyTrail.push({
@@ -1637,6 +1782,17 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
     reconciliation: {
       totalChargingRevenueGhs: allTimeSummary.revenueGhs,
       periodChargingRevenueGhs: periodSummary.revenueGhs,
+      netChargingRevenueGhs: Number(Math.max(0, allTimeSummary.revenueGhs - adminWalletRefundsGhs).toFixed(2)),
+      periodNetChargingRevenueGhs: Number(
+        Math.max(0, periodSummary.revenueGhs - periodAdminWalletRefundsGhs).toFixed(2)
+      ),
+      adminWalletRefundsGhs: Number(adminWalletRefundsGhs.toFixed(2)),
+      periodAdminWalletRefundsGhs: Number(periodAdminWalletRefundsGhs.toFixed(2)),
+      paystackReversalsGhs: Number(paystackReversalsGhs.toFixed(2)),
+      periodPaystackReversalsGhs: Number(periodPaystackReversalsGhs.toFixed(2)),
+      totalPaystackDepositsGhs: Number(totalPaystackDepositsGhs.toFixed(2)),
+      periodPaystackDepositsGhs: Number(periodPaystackDepositsGhs.toFixed(2)),
+      totalAdminCreditsGhs: Number(totalAdminCreditsGhs.toFixed(2)),
       totalWalletDepositsGhs: Number(totalWalletDepositsGhs.toFixed(2)),
       periodWalletDepositsGhs: Number(periodWalletDepositsGhs.toFixed(2)),
       totalDepositsCount,
@@ -1656,7 +1812,15 @@ function buildChargingRevenueDashboard(allUsers, activeSessions, period = "all",
     dailyTrend,
     byDriver,
     walletHolders,
-    records: periodRecords.slice(0, 200)
+    records: periodRecords.slice(0, 200).map((r) => ({
+      ...r,
+      adminRefundedGhs: Number(
+        Math.max(
+          refundedByRecordId.get(r.id) || 0,
+          r.sessionId ? refundedBySessionId.get(r.sessionId) || 0 : 0
+        ).toFixed(2)
+      )
+    }))
   };
 }
 
@@ -2647,10 +2811,10 @@ function parseMetadata(value) {
   }
   return {};
 }
-async function paystackRequest(path9, init) {
+async function paystackRequest(path10, init) {
   const key = secretKey();
   if (!key) throw new Error("PAYSTACK_SECRET_KEY is not configured on the server.");
-  const response = await fetch(`${PAYSTACK_API_URL}${path9}`, {
+  const response = await fetch(`${PAYSTACK_API_URL}${path10}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${key}`,
@@ -2792,17 +2956,202 @@ function settlePaystackTransaction(transaction) {
     user
   };
 }
+async function createPaystackRefund(params) {
+  const ref = String(params.transactionReference || "").trim();
+  const amountInPesewas = Math.round(Number(params.amountGhs || 0) * 100);
+  if (!ref) throw new Error("Paystack transaction reference is required.");
+  if (!Number.isFinite(amountInPesewas) || amountInPesewas <= 0) {
+    throw new Error("Refund amount must be greater than GH\u20B5 0.00.");
+  }
+  if (!secretKey() || ref.startsWith("SIM-")) {
+    return {
+      refundId: `SIM-RFD-${Date.now()}`,
+      status: "processed",
+      amountGhs: Number((amountInPesewas / 100).toFixed(2)),
+      transactionReference: ref
+    };
+  }
+  const data = await paystackRequest("/refund", {
+    method: "POST",
+    body: JSON.stringify({
+      transaction: ref,
+      amount: amountInPesewas,
+      currency: "GHS",
+      customer_note: params.customerNote.slice(0, 180),
+      merchant_note: params.merchantNote.slice(0, 180)
+    })
+  });
+  return {
+    refundId: String(data?.id ?? `PS-RFD-${Date.now()}`),
+    status: String(data?.status || "pending"),
+    amountGhs: Number((amountInPesewas / 100).toFixed(2)),
+    transactionReference: ref
+  };
+}
+
+// server/refunds.ts
+import fs7 from "fs";
+import path7 from "path";
+var DATA_DIR7 = path7.join(process.cwd(), "data");
+var REFUNDS_FILE = path7.join(DATA_DIR7, "refunds.json");
+var REFUNDS_MAP = /* @__PURE__ */ new Map();
+function saveToDisk2() {
+  try {
+    if (!fs7.existsSync(DATA_DIR7)) {
+      fs7.mkdirSync(DATA_DIR7, { recursive: true });
+    }
+    const payload = JSON.stringify(Array.from(REFUNDS_MAP.values()), null, 2);
+    const tmp = `${REFUNDS_FILE}.tmp`;
+    fs7.writeFileSync(tmp, payload, "utf8");
+    fs7.renameSync(tmp, REFUNDS_FILE);
+  } catch (err) {
+    console.warn("[Refunds] Disk save warning:", err?.message || err);
+  }
+}
+function loadFromDisk2() {
+  try {
+    if (!fs7.existsSync(REFUNDS_FILE)) return;
+    const raw = fs7.readFileSync(REFUNDS_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (item?.id) REFUNDS_MAP.set(item.id, item);
+      }
+    }
+  } catch (err) {
+    console.warn("[Refunds] Disk load warning:", err?.message || err);
+  }
+}
+function persistRefundToCloud(rec) {
+  const { mysql: mysql4, pg } = getLedgerSqlPools();
+  const payload = JSON.stringify(rec);
+  if (mysql4) {
+    void mysql4.query(
+      "INSERT INTO wilpower_refunds (id, data, updated_at) VALUES (?, ?, NOW()) ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = NOW()",
+      [rec.id, payload]
+    ).catch((err) => console.warn("[Refunds] MySQL upsert warning:", err?.message || err));
+  } else if (pg) {
+    void pg.query(
+      "INSERT INTO wilpower_refunds (id, data, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()",
+      [rec.id, payload]
+    ).catch((err) => console.warn("[Refunds] Postgres upsert warning:", err?.message || err));
+  }
+}
+async function initRefundsStore() {
+  loadFromDisk2();
+  const { mysql: mysql4, pg } = getLedgerSqlPools();
+  try {
+    if (mysql4) {
+      await mysql4.query(`
+        CREATE TABLE IF NOT EXISTS wilpower_refunds (
+          id VARCHAR(96) PRIMARY KEY,
+          data LONGTEXT NOT NULL,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+      `);
+      const [rows] = await mysql4.query("SELECT id, data FROM wilpower_refunds");
+      let loaded = 0;
+      for (const row of rows || []) {
+        try {
+          const parsed = typeof row.data === "string" ? JSON.parse(row.data) : row.data;
+          if (parsed?.id) {
+            REFUNDS_MAP.set(parsed.id, parsed);
+            loaded++;
+          }
+        } catch {
+        }
+      }
+      console.log(`[Refunds] Loaded ${loaded} admin refund record(s) from Hostinger MySQL.`);
+      saveToDisk2();
+      return;
+    }
+    if (pg) {
+      await pg.query(`
+        CREATE TABLE IF NOT EXISTS wilpower_refunds (
+          id TEXT PRIMARY KEY,
+          data JSONB NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      const result = await pg.query("SELECT id, data FROM wilpower_refunds");
+      for (const row of result.rows) {
+        const parsed = typeof row.data === "string" ? JSON.parse(row.data) : row.data;
+        if (parsed?.id) REFUNDS_MAP.set(parsed.id, parsed);
+      }
+      saveToDisk2();
+    }
+  } catch (err) {
+    console.warn("[Refunds] Cloud DB init warning (using disk fallback):", err?.message || err);
+  }
+}
+function recordAdminRefund(input) {
+  const rec = {
+    ...input,
+    id: input.id || `rfd-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+    timestamp: input.timestamp || (/* @__PURE__ */ new Date()).toISOString(),
+    driverPhone: normalizeGhanaPhoneNumber(input.driverPhone),
+    amountGhs: Number(Math.max(0, Number(input.amountGhs || 0)).toFixed(2))
+  };
+  REFUNDS_MAP.set(rec.id, rec);
+  saveToDisk2();
+  persistRefundToCloud(rec);
+  return rec;
+}
+function getAllAdminRefunds() {
+  return Array.from(REFUNDS_MAP.values()).sort(
+    (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+  );
+}
+function getRefundedAmountForRecord(recordId, sessionId) {
+  if (!recordId && !sessionId) return 0;
+  let total = 0;
+  for (const r of REFUNDS_MAP.values()) {
+    if (r.refundType !== "WALLET_REFUND") continue;
+    const matchRecord = Boolean(recordId && r.sourceRecordId && r.sourceRecordId === recordId);
+    const matchSession = Boolean(sessionId && r.sourceSessionId && r.sourceSessionId === sessionId);
+    if (matchRecord || matchSession) {
+      total += Number(r.amountGhs || 0);
+    }
+  }
+  return Number(total.toFixed(2));
+}
+function getRefundedAmountForPaystackRef(paystackReference) {
+  if (!paystackReference) return 0;
+  let total = 0;
+  for (const r of REFUNDS_MAP.values()) {
+    if (r.refundType !== "PAYSTACK_REVERSAL") continue;
+    if (r.paystackReference === paystackReference) {
+      total += Number(r.amountGhs || 0);
+    }
+  }
+  return Number(total.toFixed(2));
+}
+function getRefundSummary() {
+  const all = getAllAdminRefunds();
+  const walletRefundsTotalGhs = Number(
+    all.filter((r) => r.refundType === "WALLET_REFUND").reduce((s, r) => s + Number(r.amountGhs || 0), 0).toFixed(2)
+  );
+  const paystackReversalsTotalGhs = Number(
+    all.filter((r) => r.refundType === "PAYSTACK_REVERSAL").reduce((s, r) => s + Number(r.amountGhs || 0), 0).toFixed(2)
+  );
+  return {
+    count: all.length,
+    walletRefundsTotalGhs,
+    paystackReversalsTotalGhs,
+    totalRefundedGhs: Number((walletRefundsTotalGhs + paystackReversalsTotalGhs).toFixed(2))
+  };
+}
 
 // server/admin.ts
 import crypto3 from "crypto";
-import fs7 from "fs";
-import path7 from "path";
+import fs8 from "fs";
+import path8 from "path";
 var ADMIN_COOKIE = "wilpower_admin_session";
 var SESSION_TTL_SECONDS = 60 * 60 * 8;
 var DEFAULT_ADMIN_EMAIL = "admin@wilpower.local";
 var DEFAULT_ADMIN_PASSWORD = "WilpowerLocalAdmin!2026";
-var ADMIN_DATA_DIR = process.env.VERCEL ? path7.join("/tmp", "xcharge-data") : path7.join(process.cwd(), "data");
-var ADMIN_PASSWORD_FILE = path7.join(ADMIN_DATA_DIR, "admin-password.json");
+var ADMIN_DATA_DIR = process.env.VERCEL ? path8.join("/tmp", "xcharge-data") : path8.join(process.cwd(), "data");
+var ADMIN_PASSWORD_FILE = path8.join(ADMIN_DATA_DIR, "admin-password.json");
 function isProduction() {
   return process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
 }
@@ -2823,8 +3172,8 @@ function configuredCredentials() {
 }
 function readPasswordOverride() {
   try {
-    if (!fs7.existsSync(ADMIN_PASSWORD_FILE)) return null;
-    const value = JSON.parse(fs7.readFileSync(ADMIN_PASSWORD_FILE, "utf8"));
+    if (!fs8.existsSync(ADMIN_PASSWORD_FILE)) return null;
+    const value = JSON.parse(fs8.readFileSync(ADMIN_PASSWORD_FILE, "utf8"));
     return value?.salt && value?.hash ? value : null;
   } catch {
     return null;
@@ -2860,8 +3209,8 @@ function hasConfiguredPasswordOverride() {
 function savePasswordOverride(password) {
   const hashed = hashPassword(password);
   try {
-    if (!fs7.existsSync(ADMIN_DATA_DIR)) fs7.mkdirSync(ADMIN_DATA_DIR, { recursive: true });
-    fs7.writeFileSync(ADMIN_PASSWORD_FILE, JSON.stringify({ ...hashed, changedAt: (/* @__PURE__ */ new Date()).toISOString() }, null, 2), "utf8");
+    if (!fs8.existsSync(ADMIN_DATA_DIR)) fs8.mkdirSync(ADMIN_DATA_DIR, { recursive: true });
+    fs8.writeFileSync(ADMIN_PASSWORD_FILE, JSON.stringify({ ...hashed, changedAt: (/* @__PURE__ */ new Date()).toISOString() }, null, 2), "utf8");
     return true;
   } catch (error) {
     console.error("[Admin Auth] Could not persist password change:", error);
@@ -4962,7 +5311,7 @@ app.use((req, _res, next) => {
   }
   next();
 });
-var publicDir = path8.join(process.cwd(), "public");
+var publicDir = path9.join(process.cwd(), "public");
 app.use(express.static(publicDir));
 app.get(
   [
@@ -4972,11 +5321,11 @@ app.get(
   ],
   (_req, res) => {
     const candidateFiles = [
-      path8.join(publicDir, "electric_vehicle_charging.mp4"),
-      path8.join(publicDir, "electric vehical charging.mp4")
+      path9.join(publicDir, "electric_vehicle_charging.mp4"),
+      path9.join(publicDir, "electric vehical charging.mp4")
     ];
     for (const file of candidateFiles) {
-      if (fs8.existsSync(file)) {
+      if (fs9.existsSync(file)) {
         return res.sendFile(file);
       }
     }
@@ -4985,10 +5334,10 @@ app.get(
 );
 app.post("/api/upload-video", express.raw({ type: "*/*", limit: "100mb" }), (req, res) => {
   try {
-    const target1 = path8.join(publicDir, "electric_vehicle_charging.mp4");
-    const target2 = path8.join(publicDir, "electric vehical charging.mp4");
-    fs8.writeFileSync(target1, req.body);
-    fs8.writeFileSync(target2, req.body);
+    const target1 = path9.join(publicDir, "electric_vehicle_charging.mp4");
+    const target2 = path9.join(publicDir, "electric vehical charging.mp4");
+    fs9.writeFileSync(target1, req.body);
+    fs9.writeFileSync(target2, req.body);
     res.json({ success: true, url: "/electric_vehicle_charging.mp4" });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -5364,6 +5713,19 @@ function finalizeAndSettleSession(session, reason, meterStopWh) {
     refundedAmount,
     driverName: driverProfile?.displayName
   });
+  if (finished.isRealHardware && finished.transactionId) {
+    const openLedger = lookupChargerTransaction(finished.stationId, finished.connectorId, finished.transactionId);
+    if (openLedger?.status === "IN_PROGRESS") {
+      recordChargerStop({
+        stationId: finished.stationId,
+        connectorId: finished.connectorId,
+        transactionId: finished.transactionId,
+        meterStopWh: finished.meterStopWh ?? finished.meterStartWh ?? 0,
+        stoppedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        reason: String(reason)
+      });
+    }
+  }
   ocpp16Engine.markTransactionStopped(finished.stationId, finished.transactionId);
   deleteActiveSession(session);
   broadcastLiveUpdate("session_settled");
@@ -5815,7 +6177,10 @@ var ocpp16Engine = new Ocpp16Engine({
       if (m) {
         const phone = `+233${m[1]}`;
         const u = getUserProfile(phone);
-        if (u && (u.heldEscrow || 0) > 0) {
+        const hasOtherLiveSession = Array.from(ACTIVE_SESSIONS.values()).some(
+          (s) => s.driverPhone && normalizeGhanaPhoneNumber(s.driverPhone) === phone
+        );
+        if (u && (u.heldEscrow || 0) > 0 && !hasOtherLiveSession) {
           settleAndReleaseEscrow(phone, 0, u.heldEscrow, {
             sessionId: `fault-release-${transactionId || Date.now()}`,
             kwhDelivered: 0,
@@ -5951,7 +6316,7 @@ setInterval(() => {
       Array.from(ACTIVE_SESSIONS.values()).map((s) => s.driverPhone ? normalizeGhanaPhoneNumber(s.driverPhone) : "").filter(Boolean)
     );
     const openChargerTxTags = new Set(
-      listChargerTransactions(60).filter((t) => t.status === "IN_PROGRESS" && t.idTag).map((t) => String(t.idTag))
+      listChargerTransactions(60).filter((t) => t.status === "IN_PROGRESS" && t.idTag && STATIONS.some((st) => st.stationId === t.stationId && st.isOnline)).map((t) => String(t.idTag))
     );
     const anyChargerActivelyCharging = STATIONS.some(
       (st) => st.connectors.some(
@@ -5964,7 +6329,7 @@ setInterval(() => {
       const userIdTag = sanitizeOcppIdTag(phone);
       const hasOpenChargerTx = openChargerTxTags.has(userIdTag);
       const hasLiveSession = activePhones.has(phone);
-      if ((u.heldEscrow || 0) > 0 && !hasLiveSession && !hasOpenChargerTx && !anyChargerActivelyCharging) {
+      if ((u.heldEscrow || 0) > 0 && !hasLiveSession && !hasOpenChargerTx) {
         const firstSeen = ORPHAN_HOLD_FIRST_SEEN.get(phone);
         if (!firstSeen) {
           ORPHAN_HOLD_FIRST_SEEN.set(phone, nowMs);
@@ -6125,7 +6490,7 @@ app.get("/api/admin/overview", requireAdmin, (req, res) => {
       occupied: connectors.length - availableConnectors
     },
     energy: (() => {
-      const rev = buildChargingRevenueDashboard(allUsers, getLiveOnlineActiveSessions(), "all");
+      const rev = buildChargingRevenueDashboard(allUsers, getLiveOnlineActiveSessions(), "all", [], getAllAdminRefunds());
       return {
         totalKwhDispensed: Number((rev.windows.allTime.kwhDelivered + rev.reconciliation.liveAccruingKwh).toFixed(2)),
         totalCompletedSessions: rev.windows.allTime.sessions,
@@ -6166,7 +6531,8 @@ app.get("/api/admin/revenue", requireAdmin, (req, res) => {
     getAllUsers(),
     getLiveOnlineActiveSessions(),
     period,
-    connectedIds
+    connectedIds,
+    getAllAdminRefunds()
   );
   res.json({
     ...payload,
@@ -6174,9 +6540,197 @@ app.get("/api/admin/revenue", requireAdmin, (req, res) => {
       outlets: buildOutletMeterSummary(),
       recent: listChargerTransactions(120),
       batches: listImportBatches()
-    }
+    },
+    refunds: getAllAdminRefunds().slice(0, 120),
+    refundSummary: getRefundSummary()
   });
 });
+app.get("/api/admin/refunds", requireAdmin, (_req, res) => {
+  res.json({
+    refunds: getAllAdminRefunds().slice(0, 200),
+    summary: getRefundSummary()
+  });
+});
+app.post(
+  "/api/admin/refunds/wallet",
+  requireAdminRole("super_admin", "network_operator", "finance_manager"),
+  (req, res) => {
+    const admin = readAdminSession(req);
+    const rawPhone = typeof req.body?.phoneNumber === "string" ? req.body.phoneNumber.trim() : "";
+    const amountGhs = Number(req.body?.amountGhs ?? req.body?.amount);
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 180) : "";
+    const recordId = typeof req.body?.recordId === "string" ? req.body.recordId.trim() : void 0;
+    const sessionId = typeof req.body?.sessionId === "string" ? req.body.sessionId.trim() : void 0;
+    const stationName = typeof req.body?.stationName === "string" ? req.body.stationName.trim() : void 0;
+    if (!rawPhone) {
+      return res.status(400).json({ error: "Driver phone number is required." });
+    }
+    if (!Number.isFinite(amountGhs) || amountGhs <= 0 || amountGhs > 5e4) {
+      return res.status(400).json({ error: "Enter a valid refund amount between GH\u20B5 0.01 and GH\u20B5 50,000." });
+    }
+    if (reason.length < 4) {
+      return res.status(400).json({ error: "Please enter a short reason for this refund (at least 4 characters)." });
+    }
+    const user = getUserProfile(rawPhone);
+    if (!user) {
+      return res.status(404).json({ error: "Customer account not found." });
+    }
+    const safeAmt = Number(amountGhs.toFixed(2));
+    let resolvedStation = stationName;
+    if (recordId || sessionId) {
+      const matchedRec = getAllChargingRecords().find(
+        (r) => recordId && r.id === recordId || sessionId && (r.sessionId === sessionId || r.reference === sessionId)
+      );
+      const matchedTx = !matchedRec ? (user.transactions || []).find(
+        (t) => t.type === "CHARGE_SETTLEMENT" && (recordId && (t.id === recordId || `tx-${t.reference || t.id}` === recordId) || sessionId && (t.reference === sessionId || t.id === sessionId))
+      ) : void 0;
+      const originalAmount = matchedRec ? Number(matchedRec.amountGhs || 0) : matchedTx ? Number(matchedTx.amount || 0) : void 0;
+      if (originalAmount !== void 0 && originalAmount > 0) {
+        const alreadyRefunded = getRefundedAmountForRecord(
+          matchedRec?.id || recordId,
+          matchedRec?.sessionId || sessionId
+        );
+        const remainingRefundable = Number(Math.max(0, originalAmount - alreadyRefunded).toFixed(2));
+        if (remainingRefundable <= 0) {
+          return res.status(409).json({
+            error: `This charging session (GH\u20B5 ${originalAmount.toFixed(2)}) has already been fully refunded.`
+          });
+        }
+        if (safeAmt > remainingRefundable + 1e-3) {
+          return res.status(400).json({
+            error: `Maximum refundable amount for this session is GH\u20B5 ${remainingRefundable.toFixed(2)} (already refunded GH\u20B5 ${alreadyRefunded.toFixed(2)} of GH\u20B5 ${originalAmount.toFixed(2)}).`
+          });
+        }
+      }
+      if (!resolvedStation) {
+        resolvedStation = matchedRec?.stationName || matchedTx?.stationName;
+      }
+    }
+    try {
+      const refCode = `RFD-WLT-${Date.now().toString(36).toUpperCase()}`;
+      const updatedUser = issueWalletRefundToUser(
+        user.phoneNumber,
+        safeAmt,
+        reason,
+        refCode,
+        resolvedStation
+      );
+      const refundRecord = recordAdminRefund({
+        refundType: "WALLET_REFUND",
+        driverPhone: updatedUser.phoneNumber,
+        driverName: updatedUser.displayName || updatedUser.phoneNumber,
+        amountGhs: safeAmt,
+        reason,
+        sourceRecordId: recordId,
+        sourceSessionId: sessionId,
+        stationName: resolvedStation,
+        adminName: admin?.displayName || "Admin",
+        adminEmail: admin?.email || "admin@wilpowerevhub.com",
+        status: "COMPLETED"
+      });
+      broadcastLiveUpdate("admin_refund");
+      return res.json({
+        success: true,
+        refund: refundRecord,
+        user: updatedUser,
+        message: `Refunded GH\u20B5 ${safeAmt.toFixed(2)} to ${updatedUser.displayName || updatedUser.phoneNumber}'s Wilpower wallet.`
+      });
+    } catch (err) {
+      return res.status(400).json({ error: err?.message || "Unable to process wallet refund." });
+    }
+  }
+);
+app.post(
+  "/api/admin/refunds/paystack",
+  requireAdminRole("super_admin", "network_operator", "finance_manager"),
+  async (req, res) => {
+    const admin = readAdminSession(req);
+    const rawPhone = typeof req.body?.phoneNumber === "string" ? req.body.phoneNumber.trim() : "";
+    const paystackReference = typeof req.body?.paystackReference === "string" ? req.body.paystackReference.trim() : "";
+    const amountGhs = Number(req.body?.amountGhs ?? req.body?.amount);
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 180) : "";
+    if (!rawPhone || !paystackReference) {
+      return res.status(400).json({ error: "Driver phone number and Paystack payment reference are required." });
+    }
+    if (!Number.isFinite(amountGhs) || amountGhs <= 0 || amountGhs > 5e4) {
+      return res.status(400).json({ error: "Enter a valid refund amount between GH\u20B5 0.01 and GH\u20B5 50,000." });
+    }
+    if (reason.length < 4) {
+      return res.status(400).json({ error: "Please enter a short reason for this Paystack refund." });
+    }
+    const user = getUserProfile(rawPhone);
+    if (!user) {
+      return res.status(404).json({ error: "Customer account not found." });
+    }
+    const safeAmt = Number(amountGhs.toFixed(2));
+    const origTopup = (user.transactions || []).find(
+      (t) => t.type === "TOPUP" && t.reference === paystackReference
+    );
+    if (!origTopup) {
+      return res.status(404).json({ error: "Original Paystack deposit was not found on this customer account." });
+    }
+    if (/^ADMIN-(ADJ|CREDIT)/i.test(paystackReference)) {
+      return res.status(400).json({
+        error: "Manual admin credits cannot be reversed via Paystack. Adjust the wallet balance instead."
+      });
+    }
+    const alreadyReversed = getRefundedAmountForPaystackRef(paystackReference);
+    const maxForTopup = Number(Math.max(0, Number(origTopup.amount || 0) - alreadyReversed).toFixed(2));
+    if (maxForTopup <= 0) {
+      return res.status(409).json({ error: "This Paystack payment has already been fully refunded." });
+    }
+    if (safeAmt > maxForTopup + 1e-3) {
+      return res.status(400).json({
+        error: `Maximum Paystack refund for this deposit is GH\u20B5 ${maxForTopup.toFixed(2)}.`
+      });
+    }
+    const availableWallet = Number(Math.max(0, Number(user.walletBalance || 0)).toFixed(2));
+    if (safeAmt > availableWallet + 1e-3) {
+      return res.status(400).json({
+        error: `Driver only has GH\u20B5 ${availableWallet.toFixed(2)} available in their wallet. You can only reverse up to GH\u20B5 ${availableWallet.toFixed(2)} back to MoMo/Card (or refund a disputed charging session to their wallet first).`
+      });
+    }
+    try {
+      const psRes = await createPaystackRefund({
+        transactionReference: paystackReference,
+        amountGhs: safeAmt,
+        customerNote: `Wilpower Refund: ${reason}`,
+        merchantNote: `Admin ${admin?.email || "admin"} refunded ${user.phoneNumber}: ${reason}`
+      });
+      const refCode = `RFD-PS-${psRes.refundId}`;
+      const updatedUser = debitUserWalletForPaystackRefund(
+        user.phoneNumber,
+        safeAmt,
+        `${reason} (Ref: ${paystackReference})`,
+        refCode
+      );
+      const refundRecord = recordAdminRefund({
+        refundType: "PAYSTACK_REVERSAL",
+        driverPhone: updatedUser.phoneNumber,
+        driverName: updatedUser.displayName || updatedUser.phoneNumber,
+        amountGhs: safeAmt,
+        reason,
+        paystackReference,
+        paystackRefundId: psRes.refundId,
+        adminName: admin?.displayName || "Admin",
+        adminEmail: admin?.email || "admin@wilpowerevhub.com",
+        status: psRes.status === "processed" ? "COMPLETED" : "PENDING_PAYSTACK"
+      });
+      broadcastLiveUpdate("admin_refund");
+      return res.json({
+        success: true,
+        refund: refundRecord,
+        paystack: psRes,
+        user: updatedUser,
+        message: `Submitted Paystack refund of GH\u20B5 ${safeAmt.toFixed(2)} back to MoMo / Card (Paystack Refund #${psRes.refundId}) and deducted from driver wallet.`
+      });
+    } catch (err) {
+      return res.status(502).json({
+        error: err?.message || "Paystack declined the refund request. Driver wallet was not changed."
+      });
+    }
+  }
+);
 app.post("/api/admin/charger-ledger/import", requireAdmin, (req, res) => {
   const rows = Array.isArray(req.body?.rows) ? req.body.rows : null;
   const stationId = typeof req.body?.stationId === "string" ? req.body.stationId.trim() : "";
@@ -7687,7 +8241,8 @@ async function hydrateAllStores() {
       if (persistedLogs.length > 0) {
         OCPP_LOGS.splice(0, OCPP_LOGS.length, ...persistedLogs);
       }
-    }).catch((e) => console.warn("[Startup] ocppEventLog:", e?.message || e))
+    }).catch((e) => console.warn("[Startup] ocppEventLog:", e?.message || e)),
+    initRefundsStore().catch((e) => console.warn("[Startup] refundsStore:", e?.message || e))
   ]);
 }
 async function startServer() {
@@ -7707,10 +8262,10 @@ async function startServer() {
   httpServer.keepAliveTimeout = 65e3;
   httpServer.headersTimeout = 66e3;
   app.get("/sitemap.xml", (_req, res) => {
-    const file = path8.join(publicDir, "sitemap.xml");
+    const file = path9.join(publicDir, "sitemap.xml");
     res.setHeader("Content-Type", "application/xml; charset=utf-8");
     res.setHeader("Cache-Control", "public, max-age=3600");
-    if (fs8.existsSync(file)) {
+    if (fs9.existsSync(file)) {
       return res.sendFile(file);
     }
     const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
@@ -7726,10 +8281,10 @@ async function startServer() {
     );
   });
   app.get("/robots.txt", (_req, res) => {
-    const file = path8.join(publicDir, "robots.txt");
+    const file = path9.join(publicDir, "robots.txt");
     res.setHeader("Content-Type", "text/plain; charset=utf-8");
     res.setHeader("Cache-Control", "public, max-age=3600");
-    if (fs8.existsSync(file)) {
+    if (fs9.existsSync(file)) {
       return res.sendFile(file);
     }
     return res.send(
@@ -7761,19 +8316,19 @@ Sitemap: https://wilpowerevhub.com/sitemap.xml
     });
     app.use(vite.middlewares);
   } else {
-    const entryDir = process.argv[1] ? path8.dirname(path8.resolve(process.argv[1])) : process.cwd();
+    const entryDir = process.argv[1] ? path9.dirname(path9.resolve(process.argv[1])) : process.cwd();
     const candidateDistPaths = [
-      path8.join(entryDir, "dist"),
-      path8.resolve(entryDir, "..", "dist"),
-      path8.resolve(entryDir, "..", "public_html"),
-      path8.resolve(entryDir, "..", "public"),
-      path8.join(process.cwd(), "dist"),
-      path8.resolve(process.cwd(), "..", "dist")
+      path9.join(entryDir, "dist"),
+      path9.resolve(entryDir, "..", "dist"),
+      path9.resolve(entryDir, "..", "public_html"),
+      path9.resolve(entryDir, "..", "public"),
+      path9.join(process.cwd(), "dist"),
+      path9.resolve(process.cwd(), "..", "dist")
     ];
-    const distPath = candidateDistPaths.find((p) => fs8.existsSync(path8.join(p, "index.html"))) || candidateDistPaths[0];
+    const distPath = candidateDistPaths.find((p) => fs9.existsSync(path9.join(p, "index.html"))) || candidateDistPaths[0];
     app.use(express.static(distPath));
     app.get("*", (_req, res) => {
-      res.sendFile(path8.join(distPath, "index.html"));
+      res.sendFile(path9.join(distPath, "index.html"));
     });
   }
   httpServer.listen(PORT, "0.0.0.0", () => {

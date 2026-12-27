@@ -21,6 +21,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  RotateCcw,
   Send,
   Server,
   ShieldCheck,
@@ -154,6 +155,20 @@ export function WilpowerAdmin() {
   const [creditAmountInput, setCreditAmountInput] = useState('');
   const [creditRefInput, setCreditRefInput] = useState('');
   const [creditBusy, setCreditBusy] = useState(false);
+  const [customerRefundModal, setCustomerRefundModal] = useState<{
+    mode: 'wallet' | 'paystack';
+    phoneNumber: string;
+    driverName: string;
+    maxAmountGhs: number;
+    recordId?: string;
+    sessionId?: string;
+    stationName?: string;
+    paystackReference?: string;
+  } | null>(null);
+  const [customerRefundAmount, setCustomerRefundAmount] = useState('');
+  const [customerRefundReason, setCustomerRefundReason] = useState('');
+  const [customerRefundBusy, setCustomerRefundBusy] = useState(false);
+  const [customerRefundError, setCustomerRefundError] = useState<string | null>(null);
   const [stationTariffDrafts, setStationTariffDrafts] = useState<Record<string, string>>({});
   const [tariffBusy, setTariffBusy] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -459,6 +474,68 @@ export function WilpowerAdmin() {
       setNotice('Network error updating customer balance.');
     } finally {
       setCreditBusy(false);
+    }
+  }
+
+  async function submitCustomerRefund() {
+    if (!customerRefundModal) return;
+    const amt = parseFloat(customerRefundAmount);
+    const reason = customerRefundReason.trim();
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setCustomerRefundError('Enter a valid amount greater than GH₵ 0.00.');
+      return;
+    }
+    if (amt > customerRefundModal.maxAmountGhs + 0.001) {
+      setCustomerRefundError(`Amount cannot exceed GH₵ ${customerRefundModal.maxAmountGhs.toFixed(2)}.`);
+      return;
+    }
+    if (reason.length < 4) {
+      setCustomerRefundError('Please enter a short reason for this refund (at least 4 characters).');
+      return;
+    }
+    setCustomerRefundBusy(true);
+    setCustomerRefundError(null);
+    try {
+      const endpoint =
+        customerRefundModal.mode === 'paystack'
+          ? '/api/admin/refunds/paystack'
+          : '/api/admin/refunds/wallet';
+      const body =
+        customerRefundModal.mode === 'paystack'
+          ? {
+              phoneNumber: customerRefundModal.phoneNumber,
+              paystackReference: customerRefundModal.paystackReference,
+              amountGhs: Number(amt.toFixed(2)),
+              reason,
+            }
+          : {
+              phoneNumber: customerRefundModal.phoneNumber,
+              amountGhs: Number(amt.toFixed(2)),
+              reason,
+              recordId: customerRefundModal.recordId,
+              sessionId: customerRefundModal.sessionId,
+              stationName: customerRefundModal.stationName,
+            };
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setCustomerRefundError(data.error || 'Could not process refund.');
+        return;
+      }
+      setCustomerRefundModal(null);
+      setCustomerRefundAmount('');
+      setCustomerRefundReason('');
+      setNotice(data.message || `Refund of ${formatGhs(amt)} completed.`);
+      await refreshOperations();
+    } catch {
+      setCustomerRefundError('Network error while submitting refund.');
+    } finally {
+      setCustomerRefundBusy(false);
     }
   }
 
@@ -1394,6 +1471,25 @@ export function WilpowerAdmin() {
                           >
                             <span>Set Exact Balance</span>
                           </button>
+                          <button
+                            type="button"
+                            className="wa-btn-secondary"
+                            disabled={creditBusy}
+                            onClick={() => {
+                              setCustomerRefundModal({
+                                mode: 'wallet',
+                                phoneNumber: selectedCustomer.phoneNumber,
+                                driverName: selectedCustomer.displayName || selectedCustomer.phoneNumber,
+                                maxAmountGhs: 5000,
+                              });
+                              setCustomerRefundAmount('');
+                              setCustomerRefundReason('');
+                              setCustomerRefundError(null);
+                            }}
+                          >
+                            <RotateCcw size={13} />
+                            <span>Issue Refund</span>
+                          </button>
                         </div>
                       </div>
 
@@ -1467,10 +1563,59 @@ export function WilpowerAdmin() {
                                           </span>
                                         </div>
                                         <div className="wa-tx-amount">
-                                          <strong className={tx.type === 'TOPUP' ? 'is-accent' : ''}>
-                                            {tx.type === 'TOPUP' ? '+' : '-'}{formatGhs(tx.amount)}
+                                          <strong className={tx.type === 'TOPUP' || tx.type === 'ADMIN_REFUND' ? 'is-accent' : ''}>
+                                            {tx.type === 'TOPUP' || tx.type === 'ADMIN_REFUND' ? '+' : '-'}{formatGhs(tx.amount)}
                                           </strong>
                                           <small>{tx.status}</small>
+                                          {tx.type === 'CHARGE_SETTLEMENT' && tx.amount > 0 && !/^STMT-rejected-/i.test(tx.reference || '') && (
+                                            <button
+                                              type="button"
+                                              className="wa-btn-secondary wa-btn-sm"
+                                              style={{ padding: '3px 8px', fontSize: 11, marginTop: 4 }}
+                                              onClick={() => {
+                                                setCustomerRefundModal({
+                                                  mode: 'wallet',
+                                                  phoneNumber: selectedCustomer.phoneNumber,
+                                                  driverName: selectedCustomer.displayName || selectedCustomer.phoneNumber,
+                                                  maxAmountGhs: Number(tx.amount.toFixed(2)),
+                                                  recordId: `tx-${tx.reference || tx.id}`,
+                                                  sessionId: tx.reference || tx.id,
+                                                  stationName: tx.stationName,
+                                                });
+                                                setCustomerRefundAmount(Number(tx.amount).toFixed(2));
+                                                setCustomerRefundReason('');
+                                                setCustomerRefundError(null);
+                                              }}
+                                            >
+                                              <RotateCcw size={10} />
+                                              <span>Refund</span>
+                                            </button>
+                                          )}
+                                          {tx.type === 'TOPUP' && tx.amount > 0 && !/^ADMIN-(ADJ|CREDIT)/i.test(tx.reference || '') && (selectedCustomer.walletBalance || 0) > 0 && (
+                                            <button
+                                              type="button"
+                                              className="wa-btn-secondary wa-btn-sm"
+                                              style={{ padding: '3px 8px', fontSize: 11, marginTop: 4 }}
+                                              onClick={() => {
+                                                const maxAmt = Number(
+                                                  Math.min(tx.amount, selectedCustomer.walletBalance || 0).toFixed(2)
+                                                );
+                                                setCustomerRefundModal({
+                                                  mode: 'paystack',
+                                                  phoneNumber: selectedCustomer.phoneNumber,
+                                                  driverName: selectedCustomer.displayName || selectedCustomer.phoneNumber,
+                                                  maxAmountGhs: maxAmt,
+                                                  paystackReference: tx.reference,
+                                                });
+                                                setCustomerRefundAmount(maxAmt.toFixed(2));
+                                                setCustomerRefundReason('');
+                                                setCustomerRefundError(null);
+                                              }}
+                                            >
+                                              <RotateCcw size={10} />
+                                              <span>Refund to MoMo</span>
+                                            </button>
+                                          )}
                                         </div>
                                       </div>
                                     );
@@ -1920,6 +2065,111 @@ export function WilpowerAdmin() {
           )}
         </main>
       </div>
+
+      {customerRefundModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Issue customer refund"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1300,
+            background: 'rgba(5, 10, 8, 0.78)',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+          onClick={() => !customerRefundBusy && setCustomerRefundModal(null)}
+        >
+          <div
+            className="wa-panel"
+            style={{ width: '100%', maxWidth: 450, borderColor: 'rgba(189, 242, 46, 0.35)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="wa-panel-heading">
+              <div>
+                <h3>
+                  {customerRefundModal.mode === 'paystack'
+                    ? 'Refund to Mobile Money / Card (Paystack)'
+                    : 'Issue Wallet Refund'}
+                </h3>
+                <small style={{ color: '#93a796' }}>
+                  {customerRefundModal.driverName} ({customerRefundModal.phoneNumber})
+                </small>
+              </div>
+              <button
+                type="button"
+                className="wa-btn-secondary wa-btn-sm"
+                onClick={() => !customerRefundBusy && setCustomerRefundModal(null)}
+                aria-label="Close refund dialog"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 12 }}>
+              <p style={{ margin: 0, fontSize: 12, color: '#9bb09e', lineHeight: 1.5 }}>
+                {customerRefundModal.mode === 'paystack'
+                  ? `Submits a live Paystack refund back to the driver's original payment method (Ref: ${customerRefundModal.paystackReference}) and deducts the refunded amount from their Wilpower wallet.`
+                  : 'Credits the refunded Ghana Cedi amount straight back into the driver\u2019s Wilpower wallet and logs an official refund entry in Revenue and Customer History.'}
+              </p>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
+                <span>Refund amount in GH₵ (max {formatGhs(customerRefundModal.maxAmountGhs)})</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  max={customerRefundModal.maxAmountGhs}
+                  className="wa-input"
+                  placeholder="e.g. 25.00"
+                  value={customerRefundAmount}
+                  onChange={(e) => setCustomerRefundAmount(e.target.value)}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
+                <span>Reason for refund (visible to driver &amp; logged)</span>
+                <input
+                  type="text"
+                  className="wa-input"
+                  placeholder="e.g. Power outage interrupted session / duplicate charge"
+                  value={customerRefundReason}
+                  onChange={(e) => setCustomerRefundReason(e.target.value)}
+                />
+              </label>
+              {customerRefundError && (
+                <div style={{ color: '#ff8175', fontSize: 12, fontWeight: 600 }}>{customerRefundError}</div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
+                <button
+                  type="button"
+                  className="wa-btn-secondary"
+                  disabled={customerRefundBusy}
+                  onClick={() => setCustomerRefundModal(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="wa-btn-primary"
+                  disabled={customerRefundBusy}
+                  onClick={() => void submitCustomerRefund()}
+                >
+                  <RotateCcw size={14} />
+                  <span>
+                    {customerRefundBusy
+                      ? 'Processing...'
+                      : customerRefundModal.mode === 'paystack'
+                        ? 'Send Paystack Refund'
+                        : 'Confirm Wallet Refund'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

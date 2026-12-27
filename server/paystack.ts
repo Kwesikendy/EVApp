@@ -220,3 +220,58 @@ export function settlePaystackTransaction(transaction: PaystackTransaction) {
     user,
   };
 }
+
+/**
+ * Submit a live refund to Paystack (returns funds back to the driver's original MoMo / Card).
+ * Uses Paystack's official POST /refund endpoint with amount in pesewas (GHS).
+ */
+export async function createPaystackRefund(params: {
+  transactionReference: string;
+  amountGhs: number;
+  customerNote: string;
+  merchantNote: string;
+}): Promise<{
+  refundId: string;
+  status: string;
+  amountGhs: number;
+  transactionReference: string;
+}> {
+  const ref = String(params.transactionReference || '').trim();
+  const amountInPesewas = Math.round(Number(params.amountGhs || 0) * 100);
+  if (!ref) throw new Error('Paystack transaction reference is required.');
+  if (!Number.isFinite(amountInPesewas) || amountInPesewas <= 0) {
+    throw new Error('Refund amount must be greater than GH₵ 0.00.');
+  }
+
+  // Sandbox / local mode fallback
+  if (!secretKey() || ref.startsWith('SIM-')) {
+    return {
+      refundId: `SIM-RFD-${Date.now()}`,
+      status: 'processed',
+      amountGhs: Number((amountInPesewas / 100).toFixed(2)),
+      transactionReference: ref,
+    };
+  }
+
+  const data = await paystackRequest<{
+    id?: number | string;
+    status?: string;
+    amount?: number;
+  }>('/refund', {
+    method: 'POST',
+    body: JSON.stringify({
+      transaction: ref,
+      amount: amountInPesewas,
+      currency: 'GHS',
+      customer_note: params.customerNote.slice(0, 180),
+      merchant_note: params.merchantNote.slice(0, 180),
+    }),
+  });
+
+  return {
+    refundId: String(data?.id ?? `PS-RFD-${Date.now()}`),
+    status: String(data?.status || 'pending'),
+    amountGhs: Number((amountInPesewas / 100).toFixed(2)),
+    transactionReference: ref,
+  };
+}

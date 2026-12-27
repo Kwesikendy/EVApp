@@ -3,14 +3,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   creditUserWallet,
+  debitUserWalletForPaystackRefund,
   getUserProfile,
   getUserWallet,
   holdUserEscrow,
+  issueWalletRefundToUser,
   sanitizeUserWallet,
   settleAndReleaseEscrow,
   verifyOtp,
   type UserProfile,
 } from '../server/auth';
+import { buildChargingRevenueDashboard } from '../server/chargingLedger';
 
 const USERS_FILE = path.join(process.cwd(), 'data', 'users.json');
 const originalDiskSnapshot = fs.existsSync(USERS_FILE) ? fs.readFileSync(USERS_FILE, 'utf-8') : null;
@@ -147,7 +150,119 @@ try {
   assert.equal(corrupted.walletBalance, 1.0);
   assert.equal(corrupted.transactions?.length, 1);
 
-  console.log('ALL 11 PREPAID WALLET & NO-GHOST-ACCOUNT INVARIANT TESTS PASSED!');
+  // 12. Admin Wallet Refund credits balance, records ADMIN_REFUND (not TOPUP), and is idempotent by reference
+  const balBeforeRefund = getUserWallet(testPhone).availableBalance;
+  issueWalletRefundToUser(testPhone, 10, 'Charger outage mid-session', 'RFD-TEST-001', 'Wilpower Station 1');
+  issueWalletRefundToUser(testPhone, 10, 'Charger outage mid-session', 'RFD-TEST-001', 'Wilpower Station 1');
+  const afterRefund = getUserProfile(testPhone)!;
+  assert.equal(
+    afterRefund.walletBalance,
+    Number((balBeforeRefund + 10).toFixed(2)),
+    'Admin wallet refund must credit exactly once (idempotent by reference)'
+  );
+  assert.equal(
+    afterRefund.transactions.filter((t) => t.reference === 'RFD-TEST-001' && t.type === 'ADMIN_REFUND').length,
+    1,
+    'Admin wallet refund must be tagged ADMIN_REFUND, not TOPUP'
+  );
+
+  // 13. Paystack Reversal deducts from available wallet & refuses to over-debit spent funds
+  let overDebitFailed = false;
+  try {
+    debitUserWalletForPaystackRefund(testPhone, afterRefund.walletBalance + 50, 'Over-refund attempt', 'RFD-PS-OVER');
+  } catch {
+    overDebitFailed = true;
+  }
+  assert.equal(overDebitFailed, true, 'Paystack reversal must refuse to deduct more than available wallet balance');
+
+  const balBeforePs = getUserWallet(testPhone).availableBalance;
+  debitUserWalletForPaystackRefund(testPhone, 5, 'Customer requested MoMo refund', 'RFD-PS-001');
+  debitUserWalletForPaystackRefund(testPhone, 5, 'Customer requested MoMo refund', 'RFD-PS-001');
+  const afterPs = getUserProfile(testPhone)!;
+  assert.equal(
+    afterPs.walletBalance,
+    Number((balBeforePs - 5).toFixed(2)),
+    'Paystack reversal must deduct exactly once (idempotent by reference)'
+  );
+
+  // 14. Revenue & Wallet Reconciliation accounts for Paystack deposits, Wallet Refunds, Spent, and Paystack Reversals with GH₵ 0.00 diff!
+  const cleanUser: UserProfile = {
+    id: 'usr-reconcile-test',
+    phoneNumber: '+233240009999',
+    displayName: 'Reconcile Driver',
+    email: 'reconcile@wilpowerevhub.com',
+    walletBalance: 43,
+    heldEscrow: 0,
+    registeredVehicles: [],
+    transactions: [
+      {
+        id: 't1',
+        timestamp: new Date().toISOString(),
+        amount: 50,
+        type: 'TOPUP',
+        status: 'SUCCESS',
+        provider: 'MOMO',
+        reference: 'WP-PS-TEST-50',
+        description: 'Wallet top-up (Mobile Money)',
+      },
+      {
+        id: 't2',
+        timestamp: new Date().toISOString(),
+        amount: 12,
+        type: 'CHARGE_SETTLEMENT',
+        status: 'SUCCESS',
+        provider: 'MOMO',
+        reference: 'STMT-TEST-12',
+        description: 'Wilpower Station 1 (2.40 kWh)',
+      },
+      {
+        id: 't3',
+        timestamp: new Date().toISOString(),
+        amount: 10,
+        type: 'ADMIN_REFUND',
+        status: 'SUCCESS',
+        provider: 'MOMO',
+        reference: 'RFD-WLT-10',
+        description: 'Refund: Charger outage mid-session',
+      },
+      {
+        id: 't4',
+        timestamp: new Date().toISOString(),
+        amount: 5,
+        type: 'PAYSTACK_REFUND',
+        status: 'SUCCESS',
+        provider: 'MOMO',
+        reference: 'RFD-PS-5',
+        description: 'Refunded to MoMo / Card: Customer request',
+      },
+    ],
+    defaultPaymentMethod: 'MTN_MOMO',
+    targetChargeLimit: 85,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const dash = buildChargingRevenueDashboard([cleanUser], [], 'all', [], [
+    {
+      id: 'rfd-test-1',
+      timestamp: new Date().toISOString(),
+      refundType: 'WALLET_REFUND',
+      driverPhone: cleanUser.phoneNumber,
+      driverName: cleanUser.displayName,
+      amountGhs: 10,
+      reason: 'Charger outage mid-session',
+    },
+  ]);
+  const holder = dash.walletHolders.find((h) => h.driverPhone === cleanUser.phoneNumber);
+  assert.ok(holder, 'Driver must appear in Left in Wallets audit');
+  assert.equal(holder.paystackDepositsGhs, 50, 'Paystack deposit must be GH₵ 50');
+  assert.equal(holder.walletRefundsGhs, 10, 'Wallet refund must be broken out clearly');
+  assert.equal(holder.paystackReversalsGhs, 5, 'Paystack reversal must be broken out clearly');
+  assert.equal(Math.abs(holder.diffGhs) < 0.01, true, `Wallet balance must reconcile to GH₵ 0.00 diff (got ${holder.diffGhs})`);
+  assert.equal(dash.reconciliation.adminWalletRefundsGhs, 10, 'Reconciliation must report admin wallet refunds');
+  assert.equal(dash.reconciliation.paystackReversalsGhs, 5, 'Reconciliation must report Paystack reversals');
+  assert.equal(dash.reconciliation.totalPaystackDepositsGhs, 50, 'Reconciliation must separate real Paystack deposits');
+
+  console.log('ALL 14 PREPAID WALLET, ADMIN REFUND & RECONCILIATION INVARIANT TESTS PASSED!');
 } finally {
   // Restore clean disk snapshot
   if (originalDiskSnapshot !== null) {

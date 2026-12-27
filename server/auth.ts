@@ -19,7 +19,7 @@ export interface WalletTransaction {
   id: string;
   timestamp: string;
   amount: number;
-  type: 'TOPUP' | 'CHARGE_SETTLEMENT' | 'PREAUTH_HOLD' | 'PREAUTH_RELEASE';
+  type: 'TOPUP' | 'CHARGE_SETTLEMENT' | 'PREAUTH_HOLD' | 'PREAUTH_RELEASE' | 'ADMIN_REFUND' | 'PAYSTACK_REFUND';
   status: 'SUCCESS' | 'RELEASED' | 'PENDING' | 'FAILED';
   provider: 'MOMO' | 'CARD';
   reference: string;
@@ -933,6 +933,101 @@ export function creditUserWallet(
   });
 
   if (user.transactions.length > 500) user.transactions.pop();
+  saveUsersToDisk();
+  return user;
+}
+
+/**
+ * Issue an audited admin refund back into a driver's Wilpower wallet (e.g. for a charging issue).
+ * Recorded as type 'ADMIN_REFUND' (never disguised as a Paystack TOPUP) so revenue & deposits reconcile cleanly.
+ */
+export function issueWalletRefundToUser(
+  phoneNumber: string,
+  amountGhs: number,
+  reason: string,
+  reference: string,
+  stationName?: string
+): UserProfile {
+  const safeAmount = Math.max(0, +Number(amountGhs || 0).toFixed(2));
+  if (safeAmount <= 0) {
+    throw new Error('Refund amount must be greater than GH₵ 0.00.');
+  }
+  const norm = normalizeGhanaPhoneNumber(phoneNumber);
+  const user = USERS_DB.get(norm) || findUserByAccountOrPaymentPhone(phoneNumber);
+  if (!user) {
+    throw new Error(`No registered Wilpower account found for ${norm}.`);
+  }
+  if (!user.transactions) user.transactions = [];
+  if (reference && user.transactions.some((t) => t.reference === reference && t.type === 'ADMIN_REFUND')) {
+    return user;
+  }
+
+  const baseBalance = Math.max(0, Number(user.walletBalance || 0));
+  user.walletBalance = +(baseBalance + safeAmount).toFixed(2);
+  user.updatedAt = new Date().toISOString();
+
+  user.transactions.unshift({
+    id: `rfd-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    timestamp: new Date().toISOString(),
+    amount: safeAmount,
+    type: 'ADMIN_REFUND',
+    status: 'SUCCESS',
+    provider: user.defaultPaymentMethod === 'MASTERCARD' ? 'CARD' : 'MOMO',
+    reference,
+    description: `Refund: ${reason}`,
+    stationName,
+  });
+
+  if (user.transactions.length > 500) user.transactions.splice(500);
+  saveUsersToDisk();
+  return user;
+}
+
+/**
+ * Deduct funds from a driver's available Wilpower wallet after issuing a Paystack refund back to their MoMo / Card.
+ * Refuses to deduct more than the driver's available balance so spent energy cannot be double-claimed.
+ */
+export function debitUserWalletForPaystackRefund(
+  phoneNumber: string,
+  amountGhs: number,
+  reason: string,
+  reference: string
+): UserProfile {
+  const safeAmount = Math.max(0, +Number(amountGhs || 0).toFixed(2));
+  if (safeAmount <= 0) {
+    throw new Error('Refund amount must be greater than GH₵ 0.00.');
+  }
+  const norm = normalizeGhanaPhoneNumber(phoneNumber);
+  const user = USERS_DB.get(norm) || findUserByAccountOrPaymentPhone(phoneNumber);
+  if (!user) {
+    throw new Error(`No registered Wilpower account found for ${norm}.`);
+  }
+  if (!user.transactions) user.transactions = [];
+  if (reference && user.transactions.some((t) => t.reference === reference && t.type === 'PAYSTACK_REFUND')) {
+    return user;
+  }
+
+  const baseBalance = Math.max(0, Number(user.walletBalance || 0));
+  if (safeAmount > baseBalance + 0.001) {
+    throw new Error(
+      `Cannot reverse GH₵ ${safeAmount.toFixed(2)} to MoMo/Card because the driver only has GH₵ ${baseBalance.toFixed(2)} available in their wallet.`
+    );
+  }
+  user.walletBalance = Math.max(0, +(baseBalance - safeAmount).toFixed(2));
+  user.updatedAt = new Date().toISOString();
+
+  user.transactions.unshift({
+    id: `psrfd-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    timestamp: new Date().toISOString(),
+    amount: safeAmount,
+    type: 'PAYSTACK_REFUND',
+    status: 'SUCCESS',
+    provider: user.defaultPaymentMethod === 'MASTERCARD' ? 'CARD' : 'MOMO',
+    reference,
+    description: `Refunded to MoMo / Card: ${reason}`,
+  });
+
+  if (user.transactions.length > 500) user.transactions.splice(500);
   saveUsersToDisk();
   return user;
 }

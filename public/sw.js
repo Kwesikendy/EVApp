@@ -1,5 +1,5 @@
-// Wilpower cache v39 - prevent offline stations & post-stop trailing MeterValues from showing phantom live charging sessions.
-const CACHE_NAME = 'wilpower-pwa-v39';
+// Wilpower cache v40 - auditable Admin Refund system (wallet + Paystack MoMo/Card reversal) and full offline/online chain hardening.
+const CACHE_NAME = 'wilpower-pwa-v40';
 
 const STATIC_ASSETS = [
   '/',

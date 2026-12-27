@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import AdminChargerRecords, { ChargerTxRow, ImportBatchRow, OutletEnergyRow, OutletMeterRow } from './AdminChargerRecords';
-import { BatteryCharging, ChevronDown, ChevronUp, Coins, Download, Plug, RefreshCw, Search, Square } from 'lucide-react';
+import { BatteryCharging, ChevronDown, ChevronUp, Coins, Download, Plug, RefreshCw, RotateCcw, Search, Square, X } from 'lucide-react';
 
 type RevenuePeriod = 'today' | '7d' | '30d' | 'all';
 type TrailFilter = 'ALL' | 'DEPOSIT' | 'CHARGING_PAID' | 'ESCROW_HOLD' | 'REFUND_RETURNED';
@@ -36,6 +36,25 @@ interface ChargingRevenueRecord {
   startedAt: string;
   endedAt: string;
   chargerKwh?: number;
+  adminRefundedGhs?: number;
+}
+
+interface AdminRefundRow {
+  id: string;
+  timestamp: string;
+  refundType: 'WALLET_REFUND' | 'PAYSTACK_REVERSAL';
+  driverPhone: string;
+  driverName: string;
+  amountGhs: number;
+  reason: string;
+  sourceRecordId?: string;
+  sourceSessionId?: string;
+  stationName?: string;
+  paystackReference?: string;
+  paystackRefundId?: string;
+  adminName: string;
+  adminEmail: string;
+  status: 'COMPLETED' | 'PENDING_PAYSTACK';
 }
 
 interface ActiveEscrowSession {
@@ -75,6 +94,8 @@ interface WalletHolderRow {
   totalLeftGhs: number;
   paystackDepositsGhs: number;
   adminCreditsGhs: number;
+  walletRefundsGhs?: number;
+  paystackReversalsGhs?: number;
   totalDepositsGhs: number;
   totalSpentGhs: number;
   expectedBalanceGhs: number;
@@ -97,6 +118,15 @@ interface RevenuePayload {
   reconciliation: {
     totalChargingRevenueGhs: number;
     periodChargingRevenueGhs: number;
+    netChargingRevenueGhs?: number;
+    periodNetChargingRevenueGhs?: number;
+    adminWalletRefundsGhs?: number;
+    periodAdminWalletRefundsGhs?: number;
+    paystackReversalsGhs?: number;
+    periodPaystackReversalsGhs?: number;
+    totalPaystackDepositsGhs?: number;
+    periodPaystackDepositsGhs?: number;
+    totalAdminCreditsGhs?: number;
     totalWalletDepositsGhs: number;
     periodWalletDepositsGhs: number;
     totalDepositsCount: number;
@@ -107,6 +137,13 @@ interface RevenuePayload {
     liveAccruingGhs: number;
     liveAccruingKwh: number;
     activeSessionsCount: number;
+  };
+  refunds?: AdminRefundRow[];
+  refundSummary?: {
+    count: number;
+    walletRefundsTotalGhs: number;
+    paystackReversalsTotalGhs: number;
+    totalRefundedGhs: number;
   };
   activeEscrowSessions?: ActiveEscrowSession[];
   moneyTrail?: MoneyTrailEvent[];
@@ -183,6 +220,85 @@ export const AdminRevenueView: React.FC = () => {
   const [walletDropdownOpen, setWalletDropdownOpen] = useState(false);
   const [walletSearch, setWalletSearch] = useState('');
   const [walletFilter, setWalletFilter] = useState<'all' | 'anomalies' | 'held'>('all');
+  const [refundModal, setRefundModal] = useState<{
+    recordId?: string;
+    sessionId?: string;
+    stationName?: string;
+    driverPhone: string;
+    driverName: string;
+    maxAmountGhs: number;
+  } | null>(null);
+  const [refundAmountInput, setRefundAmountInput] = useState('');
+  const [refundReasonInput, setRefundReasonInput] = useState('');
+  const [refundBusy, setRefundBusy] = useState(false);
+  const [refundError, setRefundError] = useState<string | null>(null);
+
+  const openChargeRefundModal = (r: ChargingRevenueRecord) => {
+    const already = Number(r.adminRefundedGhs || 0);
+    const remaining = Number(Math.max(0, r.amountGhs - already).toFixed(2));
+    if (remaining <= 0) return;
+    setRefundModal({
+      recordId: r.id,
+      sessionId: r.sessionId,
+      stationName:
+        r.stationId === 'CL-KSI-002' || /Station 2/i.test(r.stationName || '')
+          ? 'Wilpower Station 2'
+          : 'Wilpower Station 1',
+      driverPhone: r.driverPhone,
+      driverName: r.driverName,
+      maxAmountGhs: remaining,
+    });
+    setRefundAmountInput(remaining.toFixed(2));
+    setRefundReasonInput('');
+    setRefundError(null);
+  };
+
+  const submitWalletRefund = async () => {
+    if (!refundModal) return;
+    const amt = parseFloat(refundAmountInput);
+    const reason = refundReasonInput.trim();
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setRefundError('Enter a valid Ghana Cedi amount greater than GH₵ 0.00.');
+      return;
+    }
+    if (amt > refundModal.maxAmountGhs + 0.001) {
+      setRefundError(`Amount cannot exceed GH₵ ${refundModal.maxAmountGhs.toFixed(2)}.`);
+      return;
+    }
+    if (reason.length < 4) {
+      setRefundError('Please enter a short reason for this refund.');
+      return;
+    }
+    setRefundBusy(true);
+    setRefundError(null);
+    try {
+      const res = await fetch('/api/admin/refunds/wallet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          phoneNumber: refundModal.driverPhone,
+          amountGhs: Number(amt.toFixed(2)),
+          reason,
+          recordId: refundModal.recordId,
+          sessionId: refundModal.sessionId,
+          stationName: refundModal.stationName,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setRefundError(json.error || 'Could not process refund.');
+      } else {
+        setStatusNote(json.message || `Refunded GH₵ ${amt.toFixed(2)} to ${refundModal.driverName}.`);
+        setRefundModal(null);
+        await fetchRevenue(period);
+      }
+    } catch {
+      setRefundError('Network error while submitting refund.');
+    } finally {
+      setRefundBusy(false);
+    }
+  };
 
   const fetchRevenue = useCallback(async (targetPeriod: RevenuePeriod) => {
     setLoading(true);
@@ -403,24 +519,36 @@ export const AdminRevenueView: React.FC = () => {
           <div>
             <span>Paid for charging</span>
           </div>
-          <strong className="wa-accent-text">{formatGhs(summary?.revenueGhs ?? 0)}</strong>
+          <strong className="wa-accent-text">
+            {formatGhs(
+              (recon?.periodAdminWalletRefundsGhs ?? 0) > 0
+                ? recon?.periodNetChargingRevenueGhs ?? summary?.revenueGhs ?? 0
+                : summary?.revenueGhs ?? 0
+            )}
+          </strong>
           <small>
-            Today: {formatGhs(data?.windows.today.revenueGhs ?? 0)} ({summary?.sessions ?? 0} sessions)
+            {(recon?.periodAdminWalletRefundsGhs ?? 0) > 0
+              ? `Gross ${formatGhs(summary?.revenueGhs ?? 0)} · Refunded ${formatGhs(recon?.periodAdminWalletRefundsGhs ?? 0)} (${summary?.sessions ?? 0} sessions)`
+              : `Today: ${formatGhs(data?.windows.today.revenueGhs ?? 0)} (${summary?.sessions ?? 0} sessions)`}
           </small>
         </article>
 
         <article className="wa-metric wa-metric-blue">
           <div>
-            <span>Wallet deposits</span>
+            <span>Paystack deposits</span>
           </div>
           <strong>
             {formatGhs(
               period === 'all'
-                ? recon?.totalWalletDepositsGhs ?? 0
-                : recon?.periodWalletDepositsGhs ?? 0
+                ? recon?.totalPaystackDepositsGhs ?? recon?.totalWalletDepositsGhs ?? 0
+                : recon?.periodPaystackDepositsGhs ?? recon?.periodWalletDepositsGhs ?? 0
             )}
           </strong>
-          <small>All time: {formatGhs(recon?.totalWalletDepositsGhs ?? 0)}</small>
+          <small>
+            All time: {formatGhs(recon?.totalPaystackDepositsGhs ?? recon?.totalWalletDepositsGhs ?? 0)}
+            {(recon?.totalAdminCreditsGhs ?? 0) > 0 ? ` · Admin credits ${formatGhs(recon?.totalAdminCreditsGhs ?? 0)}` : ''}
+            {(recon?.paystackReversalsGhs ?? 0) > 0 ? ` · Reversed ${formatGhs(recon?.paystackReversalsGhs ?? 0)}` : ''}
+          </small>
         </article>
 
         <article
@@ -561,7 +689,9 @@ export const AdminRevenueView: React.FC = () => {
                     <span className="wa-history-time" style={{ textAlign: 'right' }}>
                       <div>
                         In {formatGhs(h.paystackDepositsGhs)}
-                        {h.adminCreditsGhs > 0 ? ` + Admin ${formatGhs(h.adminCreditsGhs)}` : ''} · Spent {formatGhs(h.totalSpentGhs)}
+                        {h.adminCreditsGhs > 0 ? ` + Admin ${formatGhs(h.adminCreditsGhs)}` : ''}
+                        {(h.walletRefundsGhs ?? 0) > 0 ? ` + Refund ${formatGhs(h.walletRefundsGhs ?? 0)}` : ''} · Spent {formatGhs(h.totalSpentGhs)}
+                        {(h.paystackReversalsGhs ?? 0) > 0 ? ` · Reversed ${formatGhs(h.paystackReversalsGhs ?? 0)}` : ''}
                       </div>
                       {hasDiff ? (
                         <small style={{ color: h.diffGhs > 0 ? '#f5b86b' : '#ff8175', fontWeight: 700 }}>
@@ -918,7 +1048,7 @@ export const AdminRevenueView: React.FC = () => {
               <span>Station</span>
               <span>Energy</span>
               <span>Paid</span>
-              <span>Date</span>
+              <span>Date / Refund</span>
             </div>
             {filteredRecords.map((r) => {
               const displayKwh = typeof r.chargerKwh === 'number' ? r.chargerKwh : r.kwhDelivered;
@@ -926,6 +1056,9 @@ export const AdminRevenueView: React.FC = () => {
                 r.stationId === 'CL-KSI-002' || /Station 2/i.test(r.stationName || '')
                   ? 'Wilpower Station 2'
                   : 'Wilpower Station 1';
+              const adminRefunded = Number(r.adminRefundedGhs || 0);
+              const remainingRefundable = Number(Math.max(0, r.amountGhs - adminRefunded).toFixed(2));
+              const canRefund = Boolean(r.driverPhone && r.amountGhs > 0 && remainingRefundable > 0);
               return (
                 <div key={r.id} className="wa-history-row">
                   <span>
@@ -949,12 +1082,27 @@ export const AdminRevenueView: React.FC = () => {
                   </span>
                   <span className="is-lime">
                     <strong>{formatGhs(r.amountGhs)}</strong>
-                    {r.refundedAmountGhs > 0 && (
-                      <small style={{ color: '#9bb09e' }}>Returned {formatGhs(r.refundedAmountGhs)}</small>
-                    )}
+                    {adminRefunded > 0 ? (
+                      <small style={{ color: '#f5b86b' }}>Refunded {formatGhs(adminRefunded)}</small>
+                    ) : r.refundedAmountGhs > 0 ? (
+                      <small style={{ color: '#9bb09e' }}>Unused {formatGhs(r.refundedAmountGhs)}</small>
+                    ) : null}
                   </span>
-                  <span>
+                  <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
                     <small>{formatShortDate(r.endedAt)}</small>
+                    {canRefund ? (
+                      <button
+                        type="button"
+                        className="wa-btn-secondary wa-btn-sm"
+                        style={{ padding: '4px 10px', fontSize: 11 }}
+                        onClick={() => openChargeRefundModal(r)}
+                      >
+                        <RotateCcw size={11} />
+                        <span>{adminRefunded > 0 ? `Refund (${formatGhs(remainingRefundable)} left)` : 'Refund'}</span>
+                      </button>
+                    ) : adminRefunded > 0 ? (
+                      <small style={{ color: '#9bb09e', fontWeight: 700 }}>Fully refunded</small>
+                    ) : null}
                   </span>
                 </div>
               );
@@ -962,6 +1110,146 @@ export const AdminRevenueView: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Admin Refunds Audit Trail */}
+      <div className="wa-panel" style={{ marginTop: 18 }}>
+        <div className="wa-panel-heading">
+          <div>
+            <h3>Admin Refunds Issued ({data?.refunds?.length ?? 0})</h3>
+            <small style={{ color: '#93a796' }}>
+              Wallet refunds: {formatGhs(data?.refundSummary?.walletRefundsTotalGhs ?? recon?.adminWalletRefundsGhs ?? 0)} · Paystack MoMo/Card reversals: {formatGhs(data?.refundSummary?.paystackReversalsTotalGhs ?? recon?.paystackReversalsGhs ?? 0)}
+            </small>
+          </div>
+        </div>
+        {!data?.refunds?.length ? (
+          <div className="wa-empty">
+            <RotateCcw size={20} />
+            <span>No admin refunds have been issued yet. Use Refund on any completed charge above or in Customers.</span>
+          </div>
+        ) : (
+          <div className="wa-history-table">
+            <div className="wa-history-row wa-history-head">
+              <span>Driver</span>
+              <span>Refund Channel</span>
+              <span>Reason</span>
+              <span>Amount</span>
+              <span>Issued By / Date</span>
+            </div>
+            {data.refunds.map((rf) => (
+              <div key={rf.id} className="wa-history-row">
+                <span>
+                  <strong>{rf.driverName}</strong>
+                  <small>{rf.driverPhone}</small>
+                </span>
+                <span>
+                  <strong>{rf.refundType === 'PAYSTACK_REVERSAL' ? 'Paystack MoMo / Card' : 'Wilpower Wallet'}</strong>
+                  <small>{rf.paystackRefundId ? `Ref #${rf.paystackRefundId}` : rf.stationName || 'Wallet credit'}</small>
+                </span>
+                <span>
+                  <small>{rf.reason}</small>
+                </span>
+                <span style={{ color: '#f5b86b' }}>
+                  <strong>{formatGhs(rf.amountGhs)}</strong>
+                </span>
+                <span>
+                  <strong>{rf.adminName}</strong>
+                  <small>{formatShortDate(rf.timestamp)}</small>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Issue Wallet Refund Modal */}
+      {refundModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Issue refund to driver wallet"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1300,
+            background: 'rgba(5, 10, 8, 0.78)',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+          onClick={() => !refundBusy && setRefundModal(null)}
+        >
+          <div
+            className="wa-panel"
+            style={{ width: '100%', maxWidth: 440, borderColor: 'rgba(189, 242, 46, 0.35)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="wa-panel-heading">
+              <div>
+                <h3>Issue Wallet Refund</h3>
+                <small style={{ color: '#93a796' }}>
+                  {refundModal.driverName} ({refundModal.driverPhone})
+                </small>
+              </div>
+              <button
+                type="button"
+                className="wa-btn-secondary wa-btn-sm"
+                onClick={() => !refundBusy && setRefundModal(null)}
+                aria-label="Close refund dialog"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 12 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
+                <span>Refund amount in GH₵ (max {formatGhs(refundModal.maxAmountGhs)})</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  max={refundModal.maxAmountGhs}
+                  className="wa-input"
+                  value={refundAmountInput}
+                  onChange={(e) => setRefundAmountInput(e.target.value)}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
+                <span>Reason for refund (shown to driver &amp; logged in audit trail)</span>
+                <input
+                  type="text"
+                  className="wa-input"
+                  placeholder="e.g. Charger disconnected mid-session / billing dispute"
+                  value={refundReasonInput}
+                  onChange={(e) => setRefundReasonInput(e.target.value)}
+                />
+              </label>
+              {refundError && (
+                <div style={{ color: '#ff8175', fontSize: 12, fontWeight: 600 }}>{refundError}</div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
+                <button
+                  type="button"
+                  className="wa-btn-secondary"
+                  disabled={refundBusy}
+                  onClick={() => setRefundModal(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="wa-btn-primary"
+                  disabled={refundBusy}
+                  onClick={() => void submitWalletRefund()}
+                >
+                  <RotateCcw size={14} />
+                  <span>{refundBusy ? 'Refunding...' : 'Confirm Refund'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

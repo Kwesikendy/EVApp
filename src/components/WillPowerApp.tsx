@@ -116,7 +116,7 @@ interface WalletTx {
   id: string;
   timestamp: string;
   amount: number;
-  type: 'TOPUP' | 'CHARGE_SETTLEMENT' | 'PREAUTH_HOLD' | 'PREAUTH_RELEASE' | 'REFUND';
+  type: 'TOPUP' | 'CHARGE_SETTLEMENT' | 'PREAUTH_HOLD' | 'PREAUTH_RELEASE' | 'REFUND' | 'ADMIN_REFUND' | 'PAYSTACK_REFUND';
   status: 'SUCCESS' | 'RELEASED' | 'PENDING' | 'FAILED';
   provider: 'MOMO' | 'CARD';
   reference: string;
@@ -1269,7 +1269,10 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
       const targetStation = stations.find(
         (s) => s.stationId === pending.stationId || s.id === pending.stationId
       );
-      if (targetStation && targetStation.isOnline) {
+      if (targetStation && !targetStation.isOnline) {
+        sessionStorage.removeItem('wilpower_pending_charge');
+        notify(`Top-up added to your wallet. ${targetStation.name} is currently offline.`);
+      } else if (targetStation && targetStation.isOnline) {
         sessionStorage.removeItem('wilpower_pending_charge');
         setView('charging');
         void startCharging(targetStation, pending.connectorId, pending.targetKwh, pending.targetCostGhs);
@@ -2369,13 +2372,13 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                           (c) => c.status === 'Available' || c.status === 'Preparing' || c.status === 'Reserved'
                         ).length
                       : 0;
-                    const busyCount = st.connectors.filter(
+                    const busyCount = st.isOnline ? st.connectors.filter(
                       (c) =>
                         c.status === 'Charging' ||
                         c.status === 'SuspendedEV' ||
                         c.status === 'SuspendedEVSE' ||
                         c.status === 'Finishing'
-                    ).length;
+                    ).length : 0;
                     const allInUse = st.isOnline && availCount === 0 && busyCount > 0;
                     const img =
                       st.stationId === 'CL-KSI-002'
@@ -2623,7 +2626,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                   {(() => {
                     const driverVisibleTx = (wallet.transactions || []).filter(
                       (tx) =>
-                        (tx.type === 'TOPUP' || tx.type === 'CHARGE_SETTLEMENT' || tx.type === 'REFUND') &&
+                        (tx.type === 'TOPUP' || tx.type === 'CHARGE_SETTLEMENT' || tx.type === 'REFUND' || tx.type === 'ADMIN_REFUND' || tx.type === 'PAYSTACK_REFUND') &&
                         Number(tx.amount || 0) > 0 &&
                         !/^STMT-rejected-/i.test(tx.reference || '')
                     );
@@ -2635,12 +2638,15 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                       );
                     }
                     return driverVisibleTx.slice(0, 10).map((tx) => {
-                      const isCredit = tx.type === 'TOPUP' || tx.type === 'REFUND';
+                      const isCredit = tx.type === 'TOPUP' || tx.type === 'REFUND' || tx.type === 'ADMIN_REFUND';
                       const label =
                         tx.type === 'TOPUP'
                           ? 'Wallet Top-Up'
-                          : tx.type === 'REFUND'
-                            ? 'Refund'
+                          : tx.type === 'REFUND' || tx.type === 'ADMIN_REFUND'
+                            ? (tx.description || 'Refund')
+                            : tx.type === 'PAYSTACK_REFUND'
+                              ? 'Refunded to MoMo / Card'
+
                             : `EV Charging${getTxKwh(tx) > 0 ? ` (${getTxKwh(tx).toFixed(2)} kWh)` : ''}`;
                       return (
                         <div className="wp-ledger-row" key={tx.id}>

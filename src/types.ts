@@ -257,6 +257,8 @@ export interface WalletTransaction {
     | 'PREAUTH_HOLD'
     | 'PREAUTH_RELEASE'
     | 'REFUND'
+    | 'ADMIN_REFUND'
+    | 'PAYSTACK_REFUND'
     | 'TOP_UP'
     | 'CHARGE_PAYMENT'
     | 'PRE_AUTH_HOLD';

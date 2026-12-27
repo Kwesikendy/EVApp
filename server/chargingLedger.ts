@@ -460,11 +460,26 @@ function getPeriodStartMs(period: RevenuePeriod, nowMs: number): number {
   return 0;
 }
 
+export interface RefundSummaryInput {
+  id: string;
+  timestamp: string;
+  refundType: 'WALLET_REFUND' | 'PAYSTACK_REVERSAL';
+  driverPhone: string;
+  driverName: string;
+  amountGhs: number;
+  reason: string;
+  sourceRecordId?: string;
+  sourceSessionId?: string;
+  paystackReference?: string;
+  adminName?: string;
+}
+
 export function buildChargingRevenueDashboard(
   allUsers: UserProfile[],
   activeSessions: ActiveTelemetrySession[],
   period: RevenuePeriod = 'all',
-  connectedStationIds: string[] = []
+  connectedStationIds: string[] = [],
+  refundRecords: RefundSummaryInput[] = []
 ) {
   const nowMs = Date.now();
   const todayStartMs = getPeriodStartMs('today', nowMs);
@@ -549,12 +564,23 @@ export function buildChargingRevenueDashboard(
   const weekSummary = summarize(filterByStart(weekStartMs));
   const monthSummary = summarize(filterByStart(monthStartMs));
 
-  // Reconciliation: Paystack Wallet Deposits vs Charging Revenue Earned vs Unspent Customer Wallet Balances
+  // Reconciliation: Real Paystack Deposits vs Manual Admin Credits vs Admin Refunds vs Charging Revenue vs Left in Wallets
+  const isAdminTopupTx = (t: { reference?: string; description?: string }) =>
+    /^ADMIN-(ADJ|CREDIT)/i.test(String(t.reference || '')) ||
+    /admin (balance|credit|adjustment|recovery)/i.test(String(t.description || ''));
+
   let totalWalletDepositsGhs = 0;
   let periodWalletDepositsGhs = 0;
+  let totalPaystackDepositsGhs = 0;
+  let periodPaystackDepositsGhs = 0;
+  let totalAdminCreditsGhs = 0;
   let totalDepositsCount = 0;
   let totalCustomerAvailableGhs = 0;
   let totalCustomerHeldGhs = 0;
+  let adminWalletRefundsGhs = 0;
+  let periodAdminWalletRefundsGhs = 0;
+  let paystackReversalsGhs = 0;
+  let periodPaystackReversalsGhs = 0;
 
   const userNameMap = new Map<string, UserProfile>();
   for (const u of allUsers) {
@@ -563,14 +589,48 @@ export function buildChargingRevenueDashboard(
     totalCustomerAvailableGhs += Math.max(0, Number(u.walletBalance || 0));
     totalCustomerHeldGhs += Math.max(0, Number(u.heldEscrow || 0));
     for (const tx of u.transactions || []) {
-      if (tx.type === 'TOPUP') {
+      const txMs = new Date(tx.timestamp).getTime();
+      const inPeriod = selectedStartMs === 0 || txMs >= selectedStartMs;
+      if (tx.type === 'TOPUP' && tx.status !== 'FAILED') {
         const amt = Number(tx.amount || 0);
         totalWalletDepositsGhs += amt;
         totalDepositsCount += 1;
-        if (selectedStartMs === 0 || new Date(tx.timestamp).getTime() >= selectedStartMs) {
-          periodWalletDepositsGhs += amt;
+        if (inPeriod) periodWalletDepositsGhs += amt;
+        if (isAdminTopupTx(tx)) {
+          totalAdminCreditsGhs += amt;
+        } else {
+          totalPaystackDepositsGhs += amt;
+          if (inPeriod) periodPaystackDepositsGhs += amt;
         }
+      } else if (tx.type === 'ADMIN_REFUND' && tx.status !== 'FAILED') {
+        const amt = Number(tx.amount || 0);
+        adminWalletRefundsGhs += amt;
+        if (inPeriod) periodAdminWalletRefundsGhs += amt;
+      } else if (tx.type === 'PAYSTACK_REFUND' && tx.status !== 'FAILED') {
+        const amt = Number(tx.amount || 0);
+        paystackReversalsGhs += amt;
+        if (inPeriod) periodPaystackReversalsGhs += amt;
       }
+    }
+  }
+
+  // Track refunded amount per charging record so UI can mark refunded/partial charges & prevent over-refunding
+  const refundedByRecordId = new Map<string, number>();
+  const refundedBySessionId = new Map<string, number>();
+  for (const rf of refundRecords) {
+    if (rf.refundType !== 'WALLET_REFUND') continue;
+    const amt = Number(rf.amountGhs || 0);
+    if (rf.sourceRecordId) {
+      refundedByRecordId.set(
+        rf.sourceRecordId,
+        Number(((refundedByRecordId.get(rf.sourceRecordId) || 0) + amt).toFixed(2))
+      );
+    }
+    if (rf.sourceSessionId) {
+      refundedBySessionId.set(
+        rf.sourceSessionId,
+        Number(((refundedBySessionId.get(rf.sourceSessionId) || 0) + amt).toFixed(2))
+      );
     }
   }
 
@@ -764,12 +824,25 @@ export function buildChargingRevenueDashboard(
         topups.filter((t) => !isAdminTx(t)).reduce((s, t) => s + Number(t.amount || 0), 0).toFixed(2)
       );
       const totalDepositsGhs = Number((paystackDepositsGhs + adminCreditsGhs).toFixed(2));
+      const walletRefundsGhs = Number(
+        txs
+          .filter((t) => t.type === 'ADMIN_REFUND' && t.status !== 'FAILED')
+          .reduce((s, t) => s + Number(t.amount || 0), 0)
+          .toFixed(2)
+      );
+      const paystackReversalsUserGhs = Number(
+        txs
+          .filter((t) => t.type === 'PAYSTACK_REFUND' && t.status !== 'FAILED')
+          .reduce((s, t) => s + Number(t.amount || 0), 0)
+          .toFixed(2)
+      );
       const txSpent = txs
         .filter((t) => t.type === 'CHARGE_SETTLEMENT' && !/^STMT-rejected-/i.test(t.reference || ''))
         .reduce((s, t) => s + Number(t.amount || 0), 0);
       const totalSpentGhs = Number(Math.max(txSpent, allTimeSpentByPhone.get(key) || 0).toFixed(2));
-      const expectedBalanceGhs = Number(Math.max(0, totalDepositsGhs - totalSpentGhs).toFixed(2));
-      const diffGhs = Number((totalLeftGhs - (totalDepositsGhs - totalSpentGhs)).toFixed(2));
+      const netExpectedRaw = totalDepositsGhs + walletRefundsGhs - totalSpentGhs - paystackReversalsUserGhs;
+      const expectedBalanceGhs = Number(Math.max(0, netExpectedRaw).toFixed(2));
+      const diffGhs = Number((totalLeftGhs - netExpectedRaw).toFixed(2));
       const hasStuckHold = heldEscrowGhs > 0 && !activePhoneSet.has(key);
       return {
         driverPhone: u.phoneNumber,
@@ -779,6 +852,8 @@ export function buildChargingRevenueDashboard(
         totalLeftGhs,
         paystackDepositsGhs,
         adminCreditsGhs,
+        walletRefundsGhs,
+        paystackReversalsGhs: paystackReversalsUserGhs,
         totalDepositsGhs,
         totalSpentGhs,
         expectedBalanceGhs,
@@ -811,6 +886,7 @@ export function buildChargingRevenueDashboard(
     for (const tx of u.transactions || []) {
       const amt = Number(tx.amount || 0);
       if (tx.type === 'TOPUP') {
+        const isAdminCr = isAdminTopupTx(tx);
         moneyTrail.push({
           id: tx.id,
           timestamp: tx.timestamp,
@@ -818,10 +894,37 @@ export function buildChargingRevenueDashboard(
           driverPhone: u.phoneNumber,
           eventType: 'DEPOSIT',
           direction: 'IN',
-          routeLabel: 'Paystack -> Driver Wallet',
+          routeLabel: isAdminCr ? 'Admin Credit -> Driver Wallet' : 'Paystack -> Driver Wallet',
           amountGhs: Number(amt.toFixed(2)),
           reference: tx.reference,
-          detail: tx.description || 'Wallet deposit',
+          detail: tx.description || (isAdminCr ? 'Admin wallet credit' : 'Wallet deposit'),
+        });
+      } else if (tx.type === 'ADMIN_REFUND') {
+        totalRefundedToWalletsGhs += amt;
+        moneyTrail.push({
+          id: tx.id,
+          timestamp: tx.timestamp,
+          driverName: name,
+          driverPhone: u.phoneNumber,
+          eventType: 'REFUND_RETURNED',
+          direction: 'REFUND',
+          routeLabel: 'Admin Refund -> Driver Wallet',
+          amountGhs: Number(amt.toFixed(2)),
+          reference: tx.reference,
+          detail: tx.description || 'Admin wallet refund',
+        });
+      } else if (tx.type === 'PAYSTACK_REFUND') {
+        moneyTrail.push({
+          id: tx.id,
+          timestamp: tx.timestamp,
+          driverName: name,
+          driverPhone: u.phoneNumber,
+          eventType: 'REFUND_RETURNED',
+          direction: 'REFUND',
+          routeLabel: 'Driver Wallet -> Paystack MoMo / Card',
+          amountGhs: Number(amt.toFixed(2)),
+          reference: tx.reference,
+          detail: tx.description || 'Refunded to MoMo / Card via Paystack',
         });
       } else if (tx.type === 'PREAUTH_HOLD') {
         moneyTrail.push({
@@ -921,6 +1024,17 @@ export function buildChargingRevenueDashboard(
     reconciliation: {
       totalChargingRevenueGhs: allTimeSummary.revenueGhs,
       periodChargingRevenueGhs: periodSummary.revenueGhs,
+      netChargingRevenueGhs: Number(Math.max(0, allTimeSummary.revenueGhs - adminWalletRefundsGhs).toFixed(2)),
+      periodNetChargingRevenueGhs: Number(
+        Math.max(0, periodSummary.revenueGhs - periodAdminWalletRefundsGhs).toFixed(2)
+      ),
+      adminWalletRefundsGhs: Number(adminWalletRefundsGhs.toFixed(2)),
+      periodAdminWalletRefundsGhs: Number(periodAdminWalletRefundsGhs.toFixed(2)),
+      paystackReversalsGhs: Number(paystackReversalsGhs.toFixed(2)),
+      periodPaystackReversalsGhs: Number(periodPaystackReversalsGhs.toFixed(2)),
+      totalPaystackDepositsGhs: Number(totalPaystackDepositsGhs.toFixed(2)),
+      periodPaystackDepositsGhs: Number(periodPaystackDepositsGhs.toFixed(2)),
+      totalAdminCreditsGhs: Number(totalAdminCreditsGhs.toFixed(2)),
       totalWalletDepositsGhs: Number(totalWalletDepositsGhs.toFixed(2)),
       periodWalletDepositsGhs: Number(periodWalletDepositsGhs.toFixed(2)),
       totalDepositsCount,
@@ -940,6 +1054,14 @@ export function buildChargingRevenueDashboard(
     dailyTrend,
     byDriver,
     walletHolders,
-    records: periodRecords.slice(0, 200),
+    records: periodRecords.slice(0, 200).map((r) => ({
+      ...r,
+      adminRefundedGhs: Number(
+        Math.max(
+          refundedByRecordId.get(r.id) || 0,
+          r.sessionId ? refundedBySessionId.get(r.sessionId) || 0 : 0
+        ).toFixed(2)
+      ),
+    })),
   };
 }
