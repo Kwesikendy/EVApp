@@ -195,6 +195,7 @@ export function settlePaystackTransaction(transaction: PaystackTransaction) {
     return {
       success: true,
       alreadyCredited: true,
+      amount: amountGhs,
       reference: transaction.reference,
       wallet: getUserWallet(existingUser.phoneNumber),
       user: existingUser,
@@ -215,6 +216,7 @@ export function settlePaystackTransaction(transaction: PaystackTransaction) {
   return {
     success: true,
     alreadyCredited: false,
+    amount: amountGhs,
     reference: transaction.reference,
     wallet: getUserWallet(existingUser.phoneNumber),
     user,

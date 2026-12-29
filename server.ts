@@ -731,8 +731,90 @@ async function sendVerifiedRemoteStop(
   return { accepted: false, deliveredViaWebSocket: deliveredAny, usedTxId, status: lastStatus };
 }
 
+function absorbMidSessionTopUp(
+  session: ActiveTelemetrySession,
+  explicitAddedGhs?: number
+): { extended: boolean; addedGhs: number } {
+  if (!session || session.status !== 'Charging' || session.isFleetSession || !session.driverPhone) {
+    return { extended: false, addedGhs: 0 };
+  }
+  const user = getUserProfile(session.driverPhone);
+  if (!user) return { extended: false, addedGhs: 0 };
+  const available = Number(Math.max(0, Number(user.walletBalance || 0)).toFixed(2));
+  if (available < 0.01) return { extended: false, addedGhs: 0 };
+
+  const hasFixedTarget = Boolean(
+    (session.targetKwh && session.targetKwh > 0) || (session.targetCostGhs && session.targetCostGhs > 0)
+  );
+  // In Pay-As-You-Go mode, automatically sweep any new wallet balance into the active session hold
+  // so topping up mid-charge seamlessly extends the session without pausing or stopping.
+  // In fixed-target mode, only sweep an explicit mid-session top-up amount so pre-existing wallet savings stay untouched.
+  let toAbsorb = 0;
+  if (!hasFixedTarget) {
+    toAbsorb = available;
+  } else if (explicitAddedGhs && explicitAddedGhs > 0) {
+    toAbsorb = Number(Math.min(available, explicitAddedGhs).toFixed(2));
+  }
+  if (toAbsorb < 0.01) return { extended: false, addedGhs: 0 };
+
+  const holdRes = holdUserEscrow(
+    session.driverPhone,
+    toAbsorb,
+    `${session.stationName || 'Wilpower'} (Mid-session top-up)`
+  );
+  if (!holdRes.success) return { extended: false, addedGhs: 0 };
+
+  session.preauthHoldAmount = Number(((session.preauthHoldAmount || 0) + toAbsorb).toFixed(2));
+  if (hasFixedTarget) {
+    const rate = session.tariffPerKwh || 5.0;
+    const prevCost =
+      session.targetCostGhs && session.targetCostGhs > 0
+        ? session.targetCostGhs
+        : Number(((session.targetKwh || 0) * rate).toFixed(2));
+    session.targetCostGhs = Number((prevCost + toAbsorb).toFixed(2));
+    session.targetKwh = Number((session.targetCostGhs / rate).toFixed(2));
+  }
+  if (
+    session.accruedCost < session.preauthHoldAmount &&
+    (!session.targetKwh || session.kwhDelivered < session.targetKwh)
+  ) {
+    session.autoStopTriggered = false;
+  }
+  session.remainingMinutes = computeSessionEtaMinutes(session);
+  session.cardBalanceGhs = Number(
+    Math.max(0, holdRes.availableBalance + holdRes.heldEscrow - (session.accruedCost || 0)).toFixed(2)
+  );
+  persistActiveSession(session, Array.from(ACTIVE_SESSIONS.values()), true);
+  broadcastLiveUpdate('mid_session_topup');
+  console.log(
+    `[Mid-Session Top-Up] Extended ${session.sessionId} for ${session.driverPhone} by +GH₵ ${toAbsorb.toFixed(2)} (new hold ceiling: GH₵ ${session.preauthHoldAmount.toFixed(2)}).`
+  );
+  return { extended: true, addedGhs: toAbsorb };
+}
+
+function syncActiveSessionsForDriverWallet(
+  phoneNumber: string,
+  explicitAddedGhs?: number
+): { extended: boolean; addedGhs: number; session: ActiveTelemetrySession | null } {
+  if (!phoneNumber) return { extended: false, addedGhs: 0, session: null };
+  const norm = normalizeGhanaPhoneNumber(phoneNumber);
+  for (const ses of Array.from(ACTIVE_SESSIONS.values())) {
+    if (
+      ses.status === 'Charging' &&
+      !ses.isFleetSession &&
+      ses.driverPhone &&
+      normalizeGhanaPhoneNumber(ses.driverPhone) === norm
+    ) {
+      const res = absorbMidSessionTopUp(ses, explicitAddedGhs);
+      return { extended: res.extended, addedGhs: res.addedGhs, session: ses };
+    }
+  }
+  return { extended: false, addedGhs: 0, session: null };
+}
+
 function checkAndTriggerTargetAutoStop(session: ActiveTelemetrySession): void {
   if (!session || session.status !== 'Charging') return;
+  absorbMidSessionTopUp(session);
   const hitKwhTarget = Boolean(
     session.targetKwh && session.targetKwh > 0 && session.kwhDelivered >= session.targetKwh
   );
@@ -780,7 +862,7 @@ function checkAndTriggerTargetAutoStop(session: ActiveTelemetrySession): void {
     const sessionIdSnap = session.sessionId;
     const checkFallbackClose = () => {
       const stillOpen = findActiveSession({ sessionId: sessionIdSnap, strict: true });
-      if (!stillOpen) return;
+      if (!stillOpen || !stillOpen.autoStopTriggered) return;
       const anchor = REAL_METER_ANCHORS.get(sessionIdSnap);
       const stObj = STATIONS.find((s) => s.stationId === stillOpen.stationId);
       const connObj = stObj?.connectors.find((c) => c.connectorId === stillOpen.connectorId);
@@ -1001,6 +1083,7 @@ const ocpp16Engine = new Ocpp16Engine({
       soc: session.currentSocPercent || 0,
       atMs: Date.now(),
     });
+    absorbMidSessionTopUp(session);
     session.remainingMinutes = computeSessionEtaMinutes(session);
     persistActiveSession(session, Array.from(ACTIVE_SESSIONS.values()), false);
     checkAndTriggerTargetAutoStop(session);
@@ -1305,6 +1388,7 @@ setInterval(() => {
     }
 
     // Estimate remaining minutes accurately (car battery target OR wallet balance limit)
+    absorbMidSessionTopUp(session);
     session.remainingMinutes = computeSessionEtaMinutes(session);
 
     const driverWallet = session.driverPhone
@@ -1752,6 +1836,7 @@ app.post(
         adminEmail: admin?.email || 'admin@wilpowerevhub.com',
         status: 'COMPLETED',
       });
+      syncActiveSessionsForDriverWallet(updatedUser.phoneNumber, safeAmt);
       broadcastLiveUpdate('admin_refund');
       return res.json({
         success: true,
@@ -2062,6 +2147,7 @@ app.post('/api/admin/customers/:phone/credit', requireAdminRole('super_admin', '
       ? req.body.note.trim().slice(0, 180)
       : `Admin wallet recovery / credit (${reference})`;
   const updated = creditUserWallet(rawPhone, Number(amount.toFixed(2)), note, reference, 'MOMO');
+  syncActiveSessionsForDriverWallet(updated.phoneNumber, Number(amount.toFixed(2)));
   return res.json({
     success: true,
     user: updated,
@@ -2516,6 +2602,7 @@ app.post('/api/wallet/topup', (req, res) => {
   const ref = `TOPUP-GH-${Math.floor(100000 + Math.random() * 900000)}`;
   const desc = `${provider || 'MTN MoMo'} Top-up (${targetPhone})`;
   creditUserWallet(targetPhone, numAmount, desc, ref, prov);
+  syncActiveSessionsForDriverWallet(targetPhone, numAmount);
   const updatedWallet = getUserWallet(targetPhone);
 
   res.json({
@@ -2573,6 +2660,7 @@ app.post('/api/wallet/momo-confirm', (req, res) => {
       phoneNumber: targetPhone,
       pin,
     });
+    syncActiveSessionsForDriverWallet(targetPhone, numAmount);
     const updatedWallet = getUserWallet(targetPhone);
 
     res.json({
@@ -2629,7 +2717,17 @@ app.get('/api/wallet/paystack-verify', async (req, res) => {
       return;
     }
     const transaction = await verifyPaystackTransaction(reference);
-    res.json(settlePaystackTransaction(transaction));
+    const settled = settlePaystackTransaction(transaction);
+    const ext = settled.user
+      ? syncActiveSessionsForDriverWallet(settled.user.phoneNumber, settled.amount)
+      : { extended: false, addedGhs: 0, session: null };
+    res.json({
+      ...settled,
+      wallet: settled.user ? getUserWallet(settled.user.phoneNumber) : settled.wallet,
+      extendedActiveSession: ext.extended,
+      extendedAmountGhs: ext.addedGhs,
+      activeSession: ext.session,
+    });
   } catch (err: any) {
     res
       .status(400)
@@ -2647,7 +2745,12 @@ app.post('/api/paystack/webhook', (req, res) => {
   }
   try {
     const event = req.body || {};
-    if (event.event === 'charge.success' && event.data) settlePaystackTransaction(event.data);
+    if (event.event === 'charge.success' && event.data) {
+      const settled = settlePaystackTransaction(event.data);
+      if (settled.user) {
+        syncActiveSessionsForDriverWallet(settled.user.phoneNumber, settled.amount);
+      }
+    }
     res.status(200).json({ received: true });
   } catch (err: any) {
     res
@@ -2660,6 +2763,9 @@ app.post('/api/paystack/webhook', (req, res) => {
 app.post('/api/momo/webhook', (req, res) => {
   try {
     const result = handleMomoWebhook(req.body);
+    if (req.body?.phoneNumber || req.body?.phone) {
+      syncActiveSessionsForDriverWallet(String(req.body.phoneNumber || req.body.phone), Number(req.body?.amount || 0) || undefined);
+    }
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });

@@ -262,7 +262,31 @@ try {
   assert.equal(dash.reconciliation.paystackReversalsGhs, 5, 'Reconciliation must report Paystack reversals');
   assert.equal(dash.reconciliation.totalPaystackDepositsGhs, 50, 'Reconciliation must separate real Paystack deposits');
 
-  console.log('ALL 14 PREPAID WALLET, ADMIN REFUND & RECONCILIATION INVARIANT TESTS PASSED!');
+  // 15. Mid-session top-up seamlessly expands active escrow hold (+GH₵ 100 initial + GH₵ 100 mid-session = GH₵ 200) and settles GH₵ 145 leaving +GH₵ 55!
+  const startAvail = getUserWallet(testPhone).availableBalance;
+  const h1 = holdUserEscrow(testPhone, startAvail, 'Wilpower Station 1 (Pay-as-you-go)');
+  assert.equal(h1.success, true);
+  assert.equal(h1.availableBalance, 0);
+  assert.equal(h1.heldEscrow, startAvail);
+  // Driver tops up GH₵ 100 while session is still charging (before initial hold runs out)
+  creditUserWallet(testPhone, 100, 'Mid-session Paystack top-up', 'WP-MID-100-B', 'MOMO', testPhone);
+  const h2 = holdUserEscrow(testPhone, 100, 'Wilpower Station 1 (Mid-session top-up)');
+  assert.equal(h2.success, true);
+  assert.equal(h2.availableBalance, 0);
+  const combinedHold = Number((startAvail + 100).toFixed(2));
+  assert.equal(h2.heldEscrow, combinedHold, 'Total held escrow must expand seamlessly by +GH₵ 100');
+  // Session continues past initial hold (spends startAvail + GH₵ 45) and settles against full combined hold
+  const spentTotal = Number((startAvail + 45).toFixed(2));
+  const settleMid = settleAndReleaseEscrow(testPhone, spentTotal, combinedHold, {
+    sessionId: 'ses-mid-topup-test',
+    kwhDelivered: Number((spentTotal / 5).toFixed(2)),
+    stationName: 'Wilpower Station 1',
+  });
+  assert.equal(settleMid.success, true);
+  assert.equal(settleMid.heldEscrow, 0, 'All held escrow must release on settlement');
+  assert.equal(settleMid.availableBalance, 55, 'Unused GH₵ 55 from combined hold must return cleanly');
+
+  console.log('ALL 15 PREPAID WALLET, ADMIN REFUND, MID-SESSION TOP-UP & RECONCILIATION INVARIANT TESTS PASSED!');
 } finally {
   // Restore clean disk snapshot
   if (originalDiskSnapshot !== null) {

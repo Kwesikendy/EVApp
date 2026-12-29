@@ -1,5 +1,5 @@
-// Wilpower cache v40 - auditable Admin Refund system (wallet + Paystack MoMo/Card reversal) and full offline/online chain hardening.
-const CACHE_NAME = 'wilpower-pwa-v40';
+// Wilpower cache v41 - seamless mid-session top-up extension (automatically adds new deposits into active charging hold without pausing).
+const CACHE_NAME = 'wilpower-pwa-v41';
 
 const STATIC_ASSETS = [
   '/',

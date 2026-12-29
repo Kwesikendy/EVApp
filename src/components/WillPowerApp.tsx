@@ -810,7 +810,19 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
           return;
         }
         if (data.wallet) setWallet(data.wallet);
-        notify(`${formatGhs(Number(data.amount || 0))} added to your wallet.`);
+        if (data.extendedActiveSession && data.activeSession) {
+          setActiveSession(data.activeSession);
+          lastLiveSessionRef.current = data.activeSession;
+          try {
+            localStorage.setItem(ACTIVE_SESSION_CACHE_KEY, JSON.stringify(data.activeSession));
+          } catch {}
+          setView('charging');
+          notify(
+            `${formatGhs(Number(data.extendedAmountGhs || data.amount || 0))} added! Charging continues seamlessly.`
+          );
+        } else {
+          notify(`${formatGhs(Number(data.amount || 0))} added to your wallet.`);
+        }
       })
       .catch(() => {
         if (!cancelled) notify('Could not reach the server to verify your payment.');
@@ -2264,6 +2276,20 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                         {stopBusy ? 'Stopping Charger...' : 'Stop Charging'}
                       </button>
 
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 18, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="wp-studio-unlock-link"
+                          disabled={stopBusy}
+                          onClick={() => {
+                            setTopupAmount('50');
+                            setTopupOpen(true);
+                          }}
+                        >
+                          <Plus size={14} />
+                          <span>Top Up to Keep Charging</span>
+                        </button>
+
                       <button
                         type="button"
                         className="wp-studio-unlock-link"
@@ -2273,6 +2299,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                         <Unlock size={14} />
                         <span>Unlock Cable</span>
                       </button>
+                      </div>
                     </div>
                   );
                 })()
