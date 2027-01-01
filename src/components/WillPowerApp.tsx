@@ -2031,7 +2031,7 @@ export function WillPowerApp({ user, onSignOut, onUpdateUser }: WillPowerAppProp
                       <span className="wp-studio-mini-pill">
                         {activeSession
                           ? `${activeSession.currentPowerKw.toFixed(0)} kW`
-                          : `${formatGhs(5)}/kWh`}
+                          : `${formatGhs(stations[0]?.connectors?.[0]?.tariffPerKwh ?? 5)}/kWh`}
                       </span>
                     </div>
                     <small>

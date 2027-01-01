@@ -170,6 +170,7 @@ export function WilpowerAdmin() {
   const [customerRefundBusy, setCustomerRefundBusy] = useState(false);
   const [customerRefundError, setCustomerRefundError] = useState<string | null>(null);
   const [stationTariffDrafts, setStationTariffDrafts] = useState<Record<string, string>>({});
+  const [allStationsTariffDraft, setAllStationsTariffDraft] = useState<string>('');
   const [tariffBusy, setTariffBusy] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -227,6 +228,11 @@ export function WilpowerAdmin() {
       if (stationsRes.ok) {
         const nextStations: Station[] = await stationsRes.json();
         setStations(nextStations);
+        setAllStationsTariffDraft((prev) =>
+          prev === '' && nextStations[0]?.connectors?.[0]?.tariffPerKwh
+            ? String(nextStations[0].connectors[0].tariffPerKwh.toFixed(2))
+            : prev
+        );
         setStationTariffDrafts((prev) => {
           const next = { ...prev };
           for (const st of nextStations) {
@@ -381,10 +387,53 @@ export function WilpowerAdmin() {
       });
       const data = await res.json();
       if (!res.ok) { setNotice(data.error || 'Could not update station tariff.'); return; }
-      setNotice(`${stationId} tariff updated to ${formatGhs(val)}/kWh.`);
+      if (Array.isArray(data.stations)) {
+        const synced: Record<string, string> = {};
+        for (const st of data.stations) {
+          synced[st.stationId] = String((st.connectors?.[0]?.tariffPerKwh ?? val).toFixed(2));
+        }
+        setStationTariffDrafts(synced);
+      }
+      setNotice(`${stationId} tariff updated to ${formatGhs(val)}/kWh and saved to database.`);
       await refreshOperations();
     } catch {
       setNotice('Network error updating station tariff.');
+    } finally {
+      setTariffBusy(false);
+    }
+  }
+
+  async function updateAllStationsTariff() {
+    const val = parseFloat(allStationsTariffDraft || '');
+    if (!Number.isFinite(val) || val <= 0 || val > 100) {
+      setNotice('Enter a valid price between GH₵ 0.01 and GH₵ 100.00 per kWh.');
+      return;
+    }
+    setTariffBusy(true);
+    try {
+      const res = await fetch('/api/admin/tariffs/all', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ tariffPerKwh: val }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice(data.error || 'Could not update network tariff.');
+        return;
+      }
+      if (Array.isArray(data.stations)) {
+        const synced: Record<string, string> = {};
+        for (const st of data.stations) {
+          synced[st.stationId] = String((st.connectors?.[0]?.tariffPerKwh ?? val).toFixed(2));
+        }
+        setStationTariffDrafts(synced);
+      }
+      setAllStationsTariffDraft(val.toFixed(2));
+      setNotice(data.message || `All stations updated to ${formatGhs(val)}/kWh and saved permanently.`);
+      await refreshOperations();
+    } catch {
+      setNotice('Network error updating all station tariffs.');
     } finally {
       setTariffBusy(false);
     }
@@ -1086,6 +1135,38 @@ export function WilpowerAdmin() {
                 </button>
               </div>
 
+              <div className="wa-panel" style={{ marginBottom: 14 }}>
+                <div className="wa-panel-heading" style={{ flexWrap: 'wrap', gap: 12, marginBottom: 0 }}>
+                  <div>
+                    <h3>Set Charging Price for All Stations</h3>
+                    <small style={{ color: '#93a796' }}>
+                      Saved permanently in MySQL so every machine keeps this rate across restarts.
+                    </small>
+                  </div>
+                  <div className="wa-tariff-inline" style={{ margin: 0 }}>
+                    <input
+                      type="number"
+                      step="0.10"
+                      min="0.10"
+                      placeholder="e.g. 3.50"
+                      value={allStationsTariffDraft}
+                      onChange={(e) => setAllStationsTariffDraft(e.target.value)}
+                      className="wa-input wa-input-sm"
+                      aria-label="Network tariff GH₵ per kWh for all stations"
+                    />
+                    <button
+                      type="button"
+                      className="wa-btn-primary wa-btn-sm"
+                      disabled={tariffBusy}
+                      onClick={() => updateAllStationsTariff()}
+                    >
+                      <Coins size={13} />
+                      <span>{tariffBusy ? 'Saving...' : 'Apply to All Stations'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               <div className="wa-panel wa-table-panel">
                 <div className="wa-station-table">
                   <div className="wa-table-row wa-table-head">
@@ -1100,7 +1181,7 @@ export function WilpowerAdmin() {
                         <div className="wa-station-icon"><Plug size={16} /></div>
                         <span>
                           <strong>{station.name}</strong>
-                          <small>{station.stationId} · Pile ID: {station.pileNumber || '19046744073709551615'} · {station.address}</small>
+                          <small>{station.stationId} · Live price: {formatGhs(station.connectors?.[0]?.tariffPerKwh ?? 5)}/kWh · {station.address}</small>
                         </span>
                       </div>
                       <span className={`wa-state ${station.isOnline ? 'is-online' : 'is-offline'}`}>

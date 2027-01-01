@@ -783,18 +783,7 @@ export class Ocpp16Engine {
     }
     found.value = String(value);
 
-    // Sync live tariff if MaxPower.ElectricityPriceGhsPerKwh is updated
-    if (found.key === 'MaxPower.ElectricityPriceGhsPerKwh') {
-      const parsed = parseFloat(value);
-      if (!isNaN(parsed) && parsed > 0) {
-        for (const station of this.ctx.getStations()) {
-          station.connectors.forEach((c) => {
-            c.tariffPerKwh = Number(parsed.toFixed(2));
-            c.tariffGhsPerKwh = Number(parsed.toFixed(2));
-          });
-        }
-      }
-    }
+    // Keep OCPP config key updated without clobbering per-station tariffs across other machines
     return 'Accepted';
   }
 

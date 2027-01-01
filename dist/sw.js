@@ -1,5 +1,5 @@
-// Wilpower cache v41 - seamless mid-session top-up extension (automatically adds new deposits into active charging hold without pausing).
-const CACHE_NAME = 'wilpower-pwa-v41';
+// Wilpower cache v42 - persistent Hostinger MySQL station & all-station promo tariffs + isolated per-station pricing.
+const CACHE_NAME = 'wilpower-pwa-v42';
 
 const STATIC_ASSETS = [
   '/',

@@ -91,6 +91,12 @@ import {
   getRefundSummary,
 } from './server/refunds';
 import {
+  initStationTariffsStore,
+  saveStationTariff,
+  saveAllStationsTariff,
+  getStationTariffsSnapshot,
+} from './server/stationTariffs';
+import {
   adminDevelopmentInfo,
   authenticateAdmin,
   changeAdminPassword,
@@ -1227,10 +1233,11 @@ const ocpp16Engine = new Ocpp16Engine({
     const currentPowerKw = hasRealSocket ? 0 : Math.min(connector.maxPowerKw, 120);
     const currentA = voltageV > 0 ? Number(((currentPowerKw * 1000) / voltageV).toFixed(1)) : 0;
     const meterStartWh = hasRealSocket ? 0 : 142500;
+    const stationRate = connector.tariffPerKwh || 5.0;
     const effectiveTariff = Number(
       (recoveredProfile?.customTariffPerKwh && recoveredProfile.customTariffPerKwh > 0
-        ? recoveredProfile.customTariffPerKwh
-        : connector.tariffPerKwh || 5.0
+        ? Math.min(recoveredProfile.customTariffPerKwh, stationRate)
+        : stationRate
       ).toFixed(2)
     );
 
@@ -2079,15 +2086,54 @@ app.put('/api/admin/stations/:stationId/tariff', requireAdminRole('super_admin',
     return;
   }
   const rounded = Number(nextTariff.toFixed(2));
-  station.connectors = station.connectors.map((c) =>
-    connectorId === undefined || c.connectorId === connectorId
-      ? { ...c, tariffPerKwh: rounded, tariffGhsPerKwh: rounded }
-      : c
-  );
+  const admin = readAdminSession(req);
+  saveStationTariff(station, rounded, connectorId, admin?.displayName || 'Admin');
+  // If price was lowered (e.g. promo discount), immediately apply lower rate to active sessions on this station
+  for (const ses of ACTIVE_SESSIONS.values()) {
+    if (
+      ses.stationId === station.stationId &&
+      (connectorId === undefined || ses.connectorId === connectorId) &&
+      rounded < (ses.tariffPerKwh || 5.0)
+    ) {
+      ses.tariffPerKwh = rounded;
+      ses.accruedCost = Number(((ses.kwhDelivered || 0) * rounded).toFixed(2));
+      persistActiveSession(ses, Array.from(ACTIVE_SESSIONS.values()), true);
+    }
+  }
   try {
     ocpp16Engine.changeConfigurationKey('MaxPower.ElectricityPriceGhsPerKwh', rounded.toFixed(2));
   } catch {}
-  res.json({ success: true, station, tariffPerKwh: rounded });
+  broadcastLiveUpdate('tariff_updated');
+  res.json({ success: true, station, stations: STATIONS, tariffPerKwh: rounded });
+});
+
+app.put('/api/admin/tariffs/all', requireAdminRole('super_admin', 'network_operator'), (req, res) => {
+  const nextTariff = Number(req.body?.tariffPerKwh);
+  if (!Number.isFinite(nextTariff) || nextTariff <= 0 || nextTariff > 100) {
+    res.status(400).json({ error: 'Enter a valid tariff in GH₵/kWh (between 0.01 and 100).' });
+    return;
+  }
+  const rounded = Number(nextTariff.toFixed(2));
+  const admin = readAdminSession(req);
+  saveAllStationsTariff(STATIONS, rounded, admin?.displayName || 'Admin');
+  // If lowering price (e.g. holiday promo), apply immediately to active sessions too
+  for (const ses of ACTIVE_SESSIONS.values()) {
+    if (rounded < (ses.tariffPerKwh || 5.0)) {
+      ses.tariffPerKwh = rounded;
+      ses.accruedCost = Number(((ses.kwhDelivered || 0) * rounded).toFixed(2));
+      persistActiveSession(ses, Array.from(ACTIVE_SESSIONS.values()), true);
+    }
+  }
+  try {
+    ocpp16Engine.changeConfigurationKey('MaxPower.ElectricityPriceGhsPerKwh', rounded.toFixed(2));
+  } catch {}
+  broadcastLiveUpdate('tariff_updated');
+  res.json({
+    success: true,
+    tariffPerKwh: rounded,
+    stations: STATIONS,
+    message: `All stations updated to GH₵ ${rounded.toFixed(2)}/kWh and saved to database.`,
+  });
 });
 
 app.get('/api/admin/customers', requireAdmin, (_req, res) => {
@@ -2482,8 +2528,8 @@ app.post('/api/stations', requireAdminRole('network_operator'), (req, res) => {
           currentPowerKw: 0,
           status: (c.status || 'Available') as any,
           errorCode: 'NoError',
-          tariffPerKwh: Number(c.tariffPerKwh) || 5.00,
-          tariffGhsPerKwh: Number(c.tariffPerKwh) || 5.00,
+          tariffPerKwh: Number(c.tariffPerKwh) || getStationTariffsSnapshot().defaultTariffPerKwh || 5.00,
+          tariffGhsPerKwh: Number(c.tariffPerKwh) || getStationTariffsSnapshot().defaultTariffPerKwh || 5.00,
           tariffCurrency: c.tariffCurrency || 'GHS',
         }))
       : [
@@ -3031,7 +3077,7 @@ app.post(['/api/ocpp/remote-start', '/api/charge/start'], async (req, res) => {
   const userProfile = driverPhone ? getUserProfile(driverPhone) : undefined;
   const effectiveTariff = Number(
     (userProfile?.customTariffPerKwh && userProfile.customTariffPerKwh > 0
-      ? userProfile.customTariffPerKwh
+      ? Math.min(userProfile.customTariffPerKwh, connector.tariffPerKwh || 5.0)
       : connector.tariffPerKwh || 5.0
     ).toFixed(2)
   );
@@ -3782,6 +3828,14 @@ async function hydrateAllStores() {
       })
       .catch((e) => console.warn('[Startup] ocppEventLog:', e?.message || e)),
     initRefundsStore().catch((e) => console.warn('[Startup] refundsStore:', e?.message || e)),
+    initStationTariffsStore(STATIONS)
+      .then(() => {
+        const primaryRate = STATIONS[0]?.connectors?.[0]?.tariffPerKwh;
+        if (primaryRate && primaryRate > 0) {
+          ocpp16Engine.changeConfigurationKey('MaxPower.ElectricityPriceGhsPerKwh', primaryRate.toFixed(2));
+        }
+      })
+      .catch((e) => console.warn('[Startup] stationTariffs:', e?.message || e)),
   ]);
 }
 

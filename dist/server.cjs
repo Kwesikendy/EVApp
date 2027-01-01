@@ -38,8 +38,8 @@ module.exports = __toCommonJS(server_exports);
 var import_config = require("dotenv/config");
 var import_http = __toESM(require("http"), 1);
 var import_express = __toESM(require("express"), 1);
-var import_path9 = __toESM(require("path"), 1);
-var import_fs9 = __toESM(require("fs"), 1);
+var import_path10 = __toESM(require("path"), 1);
+var import_fs10 = __toESM(require("fs"), 1);
 
 // server/auth.ts
 var import_pg = require("pg");
@@ -2845,10 +2845,10 @@ function parseMetadata(value) {
   }
   return {};
 }
-async function paystackRequest(path10, init) {
+async function paystackRequest(path11, init) {
   const key = secretKey();
   if (!key) throw new Error("PAYSTACK_SECRET_KEY is not configured on the server.");
-  const response = await fetch(`${PAYSTACK_API_URL}${path10}`, {
+  const response = await fetch(`${PAYSTACK_API_URL}${path11}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${key}`,
@@ -3178,16 +3178,182 @@ function getRefundSummary() {
   };
 }
 
-// server/admin.ts
-var import_crypto3 = __toESM(require("crypto"), 1);
+// server/stationTariffs.ts
 var import_fs8 = __toESM(require("fs"), 1);
 var import_path8 = __toESM(require("path"), 1);
+var DATA_DIR8 = import_path8.default.join(process.cwd(), "data");
+var TARIFFS_FILE = import_path8.default.join(DATA_DIR8, "station-tariffs.json");
+var TARIFF_STATE = {
+  stations: {},
+  updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+};
+function saveToDisk3() {
+  try {
+    if (!import_fs8.default.existsSync(DATA_DIR8)) {
+      import_fs8.default.mkdirSync(DATA_DIR8, { recursive: true });
+    }
+    const tmp = `${TARIFFS_FILE}.tmp`;
+    import_fs8.default.writeFileSync(tmp, JSON.stringify(TARIFF_STATE, null, 2), "utf8");
+    import_fs8.default.renameSync(tmp, TARIFFS_FILE);
+  } catch (err) {
+    console.warn("[Station Tariffs] Disk save warning:", err?.message || err);
+  }
+}
+function loadFromDisk3() {
+  try {
+    if (!import_fs8.default.existsSync(TARIFFS_FILE)) return;
+    const raw = import_fs8.default.readFileSync(TARIFFS_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && parsed.stations) {
+      TARIFF_STATE = parsed;
+    }
+  } catch (err) {
+    console.warn("[Station Tariffs] Disk load warning:", err?.message || err);
+  }
+}
+function persistToCloud2() {
+  const { mysql: mysql4, pg } = getLedgerSqlPools();
+  const payload = JSON.stringify(TARIFF_STATE);
+  if (mysql4) {
+    void mysql4.query(
+      "INSERT INTO wilpower_station_tariffs (id, data, updated_at) VALUES ('current', ?, NOW()) ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = NOW()",
+      [payload]
+    ).catch((err) => console.warn("[Station Tariffs] MySQL upsert warning:", err?.message || err));
+  } else if (pg) {
+    void pg.query(
+      "INSERT INTO wilpower_station_tariffs (id, data, updated_at) VALUES ('current', $1::jsonb, NOW()) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()",
+      [payload]
+    ).catch((err) => console.warn("[Station Tariffs] Postgres upsert warning:", err?.message || err));
+  }
+}
+function applyPersistedTariffsToStations(stations) {
+  for (const st of stations) {
+    const entry = TARIFF_STATE.stations[st.stationId];
+    const fallbackRate = TARIFF_STATE.defaultTariffPerKwh;
+    st.connectors = st.connectors.map((c) => {
+      const connOverride = entry?.connectors?.[String(c.connectorId)];
+      const resolved = typeof connOverride === "number" && Number.isFinite(connOverride) && connOverride > 0 ? connOverride : typeof entry?.tariffPerKwh === "number" && Number.isFinite(entry.tariffPerKwh) && entry.tariffPerKwh > 0 ? entry.tariffPerKwh : typeof fallbackRate === "number" && Number.isFinite(fallbackRate) && fallbackRate > 0 ? fallbackRate : c.tariffPerKwh;
+      const rounded = Number(resolved.toFixed(2));
+      return {
+        ...c,
+        tariffPerKwh: rounded,
+        tariffGhsPerKwh: rounded
+      };
+    });
+  }
+}
+async function initStationTariffsStore(stations) {
+  loadFromDisk3();
+  const { mysql: mysql4, pg } = getLedgerSqlPools();
+  try {
+    if (mysql4) {
+      await mysql4.query(`
+        CREATE TABLE IF NOT EXISTS wilpower_station_tariffs (
+          id VARCHAR(64) PRIMARY KEY,
+          data LONGTEXT NOT NULL,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+      `);
+      const [rows] = await mysql4.query(
+        "SELECT data FROM wilpower_station_tariffs WHERE id = 'current'"
+      );
+      if (rows && rows.length > 0) {
+        const parsed = typeof rows[0].data === "string" ? JSON.parse(rows[0].data) : rows[0].data;
+        if (parsed && typeof parsed === "object" && parsed.stations) {
+          TARIFF_STATE = parsed;
+          saveToDisk3();
+          console.log(
+            `[Station Tariffs] Restored persisted tariffs from Hostinger MySQL (${Object.keys(TARIFF_STATE.stations).length} station(s)).`
+          );
+        }
+      }
+    } else if (pg) {
+      await pg.query(`
+        CREATE TABLE IF NOT EXISTS wilpower_station_tariffs (
+          id TEXT PRIMARY KEY,
+          data JSONB NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      const res = await pg.query("SELECT data FROM wilpower_station_tariffs WHERE id = 'current'");
+      if (res.rows.length > 0) {
+        const parsed = typeof res.rows[0].data === "string" ? JSON.parse(res.rows[0].data) : res.rows[0].data;
+        if (parsed && typeof parsed === "object" && parsed.stations) {
+          TARIFF_STATE = parsed;
+          saveToDisk3();
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("[Station Tariffs] Cloud DB init warning (using disk fallback):", err?.message || err);
+  }
+  applyPersistedTariffsToStations(stations);
+}
+function saveStationTariff(station, tariffPerKwh, connectorId, updatedBy = "Admin") {
+  const rounded = Number(tariffPerKwh.toFixed(2));
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const prev = TARIFF_STATE.stations[station.stationId];
+  const nextConnectors = { ...prev?.connectors || {} };
+  if (connectorId !== void 0) {
+    nextConnectors[String(connectorId)] = rounded;
+  } else {
+    for (const c of station.connectors) {
+      nextConnectors[String(c.connectorId)] = rounded;
+    }
+  }
+  const entry = {
+    stationId: station.stationId,
+    tariffPerKwh: connectorId === void 0 ? rounded : prev?.tariffPerKwh ?? rounded,
+    connectors: nextConnectors,
+    updatedAt: nowIso,
+    updatedBy
+  };
+  TARIFF_STATE.stations[station.stationId] = entry;
+  TARIFF_STATE.updatedAt = nowIso;
+  TARIFF_STATE.updatedBy = updatedBy;
+  applyPersistedTariffsToStations([station]);
+  saveToDisk3();
+  persistToCloud2();
+  return entry;
+}
+function saveAllStationsTariff(stations, tariffPerKwh, updatedBy = "Admin") {
+  const rounded = Number(tariffPerKwh.toFixed(2));
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  TARIFF_STATE.defaultTariffPerKwh = rounded;
+  TARIFF_STATE.updatedAt = nowIso;
+  TARIFF_STATE.updatedBy = updatedBy;
+  for (const st of stations) {
+    const connMap = {};
+    for (const c of st.connectors) {
+      connMap[String(c.connectorId)] = rounded;
+    }
+    TARIFF_STATE.stations[st.stationId] = {
+      stationId: st.stationId,
+      tariffPerKwh: rounded,
+      connectors: connMap,
+      updatedAt: nowIso,
+      updatedBy
+    };
+  }
+  applyPersistedTariffsToStations(stations);
+  saveToDisk3();
+  persistToCloud2();
+  return TARIFF_STATE;
+}
+function getStationTariffsSnapshot() {
+  return TARIFF_STATE;
+}
+
+// server/admin.ts
+var import_crypto3 = __toESM(require("crypto"), 1);
+var import_fs9 = __toESM(require("fs"), 1);
+var import_path9 = __toESM(require("path"), 1);
 var ADMIN_COOKIE = "wilpower_admin_session";
 var SESSION_TTL_SECONDS = 60 * 60 * 8;
 var DEFAULT_ADMIN_EMAIL = "admin@wilpower.local";
 var DEFAULT_ADMIN_PASSWORD = "WilpowerLocalAdmin!2026";
-var ADMIN_DATA_DIR = process.env.VERCEL ? import_path8.default.join("/tmp", "xcharge-data") : import_path8.default.join(process.cwd(), "data");
-var ADMIN_PASSWORD_FILE = import_path8.default.join(ADMIN_DATA_DIR, "admin-password.json");
+var ADMIN_DATA_DIR = process.env.VERCEL ? import_path9.default.join("/tmp", "xcharge-data") : import_path9.default.join(process.cwd(), "data");
+var ADMIN_PASSWORD_FILE = import_path9.default.join(ADMIN_DATA_DIR, "admin-password.json");
 function isProduction() {
   return process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
 }
@@ -3208,8 +3374,8 @@ function configuredCredentials() {
 }
 function readPasswordOverride() {
   try {
-    if (!import_fs8.default.existsSync(ADMIN_PASSWORD_FILE)) return null;
-    const value = JSON.parse(import_fs8.default.readFileSync(ADMIN_PASSWORD_FILE, "utf8"));
+    if (!import_fs9.default.existsSync(ADMIN_PASSWORD_FILE)) return null;
+    const value = JSON.parse(import_fs9.default.readFileSync(ADMIN_PASSWORD_FILE, "utf8"));
     return value?.salt && value?.hash ? value : null;
   } catch {
     return null;
@@ -3245,8 +3411,8 @@ function hasConfiguredPasswordOverride() {
 function savePasswordOverride(password) {
   const hashed = hashPassword(password);
   try {
-    if (!import_fs8.default.existsSync(ADMIN_DATA_DIR)) import_fs8.default.mkdirSync(ADMIN_DATA_DIR, { recursive: true });
-    import_fs8.default.writeFileSync(ADMIN_PASSWORD_FILE, JSON.stringify({ ...hashed, changedAt: (/* @__PURE__ */ new Date()).toISOString() }, null, 2), "utf8");
+    if (!import_fs9.default.existsSync(ADMIN_DATA_DIR)) import_fs9.default.mkdirSync(ADMIN_DATA_DIR, { recursive: true });
+    import_fs9.default.writeFileSync(ADMIN_PASSWORD_FILE, JSON.stringify({ ...hashed, changedAt: (/* @__PURE__ */ new Date()).toISOString() }, null, 2), "utf8");
     return true;
   } catch (error) {
     console.error("[Admin Auth] Could not persist password change:", error);
@@ -3887,17 +4053,6 @@ var Ocpp16Engine = class {
       return "Rejected";
     }
     found.value = String(value);
-    if (found.key === "MaxPower.ElectricityPriceGhsPerKwh") {
-      const parsed = parseFloat(value);
-      if (!isNaN(parsed) && parsed > 0) {
-        for (const station of this.ctx.getStations()) {
-          station.connectors.forEach((c) => {
-            c.tariffPerKwh = Number(parsed.toFixed(2));
-            c.tariffGhsPerKwh = Number(parsed.toFixed(2));
-          });
-        }
-      }
-    }
     return "Accepted";
   }
   getReservations() {
@@ -5347,7 +5502,7 @@ app.use((req, _res, next) => {
   }
   next();
 });
-var publicDir = import_path9.default.join(process.cwd(), "public");
+var publicDir = import_path10.default.join(process.cwd(), "public");
 app.use(import_express.default.static(publicDir));
 app.get(
   [
@@ -5357,11 +5512,11 @@ app.get(
   ],
   (_req, res) => {
     const candidateFiles = [
-      import_path9.default.join(publicDir, "electric_vehicle_charging.mp4"),
-      import_path9.default.join(publicDir, "electric vehical charging.mp4")
+      import_path10.default.join(publicDir, "electric_vehicle_charging.mp4"),
+      import_path10.default.join(publicDir, "electric vehical charging.mp4")
     ];
     for (const file of candidateFiles) {
-      if (import_fs9.default.existsSync(file)) {
+      if (import_fs10.default.existsSync(file)) {
         return res.sendFile(file);
       }
     }
@@ -5370,10 +5525,10 @@ app.get(
 );
 app.post("/api/upload-video", import_express.default.raw({ type: "*/*", limit: "100mb" }), (req, res) => {
   try {
-    const target1 = import_path9.default.join(publicDir, "electric_vehicle_charging.mp4");
-    const target2 = import_path9.default.join(publicDir, "electric vehical charging.mp4");
-    import_fs9.default.writeFileSync(target1, req.body);
-    import_fs9.default.writeFileSync(target2, req.body);
+    const target1 = import_path10.default.join(publicDir, "electric_vehicle_charging.mp4");
+    const target2 = import_path10.default.join(publicDir, "electric vehical charging.mp4");
+    import_fs10.default.writeFileSync(target1, req.body);
+    import_fs10.default.writeFileSync(target2, req.body);
     res.json({ success: true, url: "/electric_vehicle_charging.mp4" });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -6217,8 +6372,9 @@ var ocpp16Engine = new Ocpp16Engine({
     const currentPowerKw = hasRealSocket ? 0 : Math.min(connector.maxPowerKw, 120);
     const currentA = voltageV > 0 ? Number((currentPowerKw * 1e3 / voltageV).toFixed(1)) : 0;
     const meterStartWh = hasRealSocket ? 0 : 142500;
+    const stationRate = connector.tariffPerKwh || 5;
     const effectiveTariff = Number(
-      (recoveredProfile?.customTariffPerKwh && recoveredProfile.customTariffPerKwh > 0 ? recoveredProfile.customTariffPerKwh : connector.tariffPerKwh || 5).toFixed(2)
+      (recoveredProfile?.customTariffPerKwh && recoveredProfile.customTariffPerKwh > 0 ? Math.min(recoveredProfile.customTariffPerKwh, stationRate) : stationRate).toFixed(2)
     );
     const created = {
       sessionId: `ses-${Date.now()}`,
@@ -6939,14 +7095,49 @@ app.put("/api/admin/stations/:stationId/tariff", requireAdminRole("super_admin",
     return;
   }
   const rounded = Number(nextTariff.toFixed(2));
-  station.connectors = station.connectors.map(
-    (c) => connectorId === void 0 || c.connectorId === connectorId ? { ...c, tariffPerKwh: rounded, tariffGhsPerKwh: rounded } : c
-  );
+  const admin = readAdminSession(req);
+  saveStationTariff(station, rounded, connectorId, admin?.displayName || "Admin");
+  for (const ses of ACTIVE_SESSIONS.values()) {
+    if (ses.stationId === station.stationId && (connectorId === void 0 || ses.connectorId === connectorId) && rounded < (ses.tariffPerKwh || 5)) {
+      ses.tariffPerKwh = rounded;
+      ses.accruedCost = Number(((ses.kwhDelivered || 0) * rounded).toFixed(2));
+      persistActiveSession(ses, Array.from(ACTIVE_SESSIONS.values()), true);
+    }
+  }
   try {
     ocpp16Engine.changeConfigurationKey("MaxPower.ElectricityPriceGhsPerKwh", rounded.toFixed(2));
   } catch {
   }
-  res.json({ success: true, station, tariffPerKwh: rounded });
+  broadcastLiveUpdate("tariff_updated");
+  res.json({ success: true, station, stations: STATIONS, tariffPerKwh: rounded });
+});
+app.put("/api/admin/tariffs/all", requireAdminRole("super_admin", "network_operator"), (req, res) => {
+  const nextTariff = Number(req.body?.tariffPerKwh);
+  if (!Number.isFinite(nextTariff) || nextTariff <= 0 || nextTariff > 100) {
+    res.status(400).json({ error: "Enter a valid tariff in GH\u20B5/kWh (between 0.01 and 100)." });
+    return;
+  }
+  const rounded = Number(nextTariff.toFixed(2));
+  const admin = readAdminSession(req);
+  saveAllStationsTariff(STATIONS, rounded, admin?.displayName || "Admin");
+  for (const ses of ACTIVE_SESSIONS.values()) {
+    if (rounded < (ses.tariffPerKwh || 5)) {
+      ses.tariffPerKwh = rounded;
+      ses.accruedCost = Number(((ses.kwhDelivered || 0) * rounded).toFixed(2));
+      persistActiveSession(ses, Array.from(ACTIVE_SESSIONS.values()), true);
+    }
+  }
+  try {
+    ocpp16Engine.changeConfigurationKey("MaxPower.ElectricityPriceGhsPerKwh", rounded.toFixed(2));
+  } catch {
+  }
+  broadcastLiveUpdate("tariff_updated");
+  res.json({
+    success: true,
+    tariffPerKwh: rounded,
+    stations: STATIONS,
+    message: `All stations updated to GH\u20B5 ${rounded.toFixed(2)}/kWh and saved to database.`
+  });
 });
 app.get("/api/admin/customers", requireAdmin, (_req, res) => {
   const customers = getAllUsers().map((u) => {
@@ -7280,8 +7471,8 @@ app.post("/api/stations", requireAdminRole("network_operator"), (req, res) => {
     currentPowerKw: 0,
     status: c.status || "Available",
     errorCode: "NoError",
-    tariffPerKwh: Number(c.tariffPerKwh) || 5,
-    tariffGhsPerKwh: Number(c.tariffPerKwh) || 5,
+    tariffPerKwh: Number(c.tariffPerKwh) || getStationTariffsSnapshot().defaultTariffPerKwh || 5,
+    tariffGhsPerKwh: Number(c.tariffPerKwh) || getStationTariffsSnapshot().defaultTariffPerKwh || 5,
     tariffCurrency: c.tariffCurrency || "GHS"
   })) : [
     {
@@ -7737,7 +7928,7 @@ app.post(["/api/ocpp/remote-start", "/api/charge/start"], async (req, res) => {
   }
   const userProfile = driverPhone ? getUserProfile(driverPhone) : void 0;
   const effectiveTariff = Number(
-    (userProfile?.customTariffPerKwh && userProfile.customTariffPerKwh > 0 ? userProfile.customTariffPerKwh : connector.tariffPerKwh || 5).toFixed(2)
+    (userProfile?.customTariffPerKwh && userProfile.customTariffPerKwh > 0 ? Math.min(userProfile.customTariffPerKwh, connector.tariffPerKwh || 5) : connector.tariffPerKwh || 5).toFixed(2)
   );
   let targetKwh;
   let targetCostGhs = 0;
@@ -8357,7 +8548,13 @@ async function hydrateAllStores() {
         OCPP_LOGS.splice(0, OCPP_LOGS.length, ...persistedLogs);
       }
     }).catch((e) => console.warn("[Startup] ocppEventLog:", e?.message || e)),
-    initRefundsStore().catch((e) => console.warn("[Startup] refundsStore:", e?.message || e))
+    initRefundsStore().catch((e) => console.warn("[Startup] refundsStore:", e?.message || e)),
+    initStationTariffsStore(STATIONS).then(() => {
+      const primaryRate = STATIONS[0]?.connectors?.[0]?.tariffPerKwh;
+      if (primaryRate && primaryRate > 0) {
+        ocpp16Engine.changeConfigurationKey("MaxPower.ElectricityPriceGhsPerKwh", primaryRate.toFixed(2));
+      }
+    }).catch((e) => console.warn("[Startup] stationTariffs:", e?.message || e))
   ]);
 }
 async function startServer() {
@@ -8377,10 +8574,10 @@ async function startServer() {
   httpServer.keepAliveTimeout = 65e3;
   httpServer.headersTimeout = 66e3;
   app.get("/sitemap.xml", (_req, res) => {
-    const file = import_path9.default.join(publicDir, "sitemap.xml");
+    const file = import_path10.default.join(publicDir, "sitemap.xml");
     res.setHeader("Content-Type", "application/xml; charset=utf-8");
     res.setHeader("Cache-Control", "public, max-age=3600");
-    if (import_fs9.default.existsSync(file)) {
+    if (import_fs10.default.existsSync(file)) {
       return res.sendFile(file);
     }
     const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
@@ -8396,10 +8593,10 @@ async function startServer() {
     );
   });
   app.get("/robots.txt", (_req, res) => {
-    const file = import_path9.default.join(publicDir, "robots.txt");
+    const file = import_path10.default.join(publicDir, "robots.txt");
     res.setHeader("Content-Type", "text/plain; charset=utf-8");
     res.setHeader("Cache-Control", "public, max-age=3600");
-    if (import_fs9.default.existsSync(file)) {
+    if (import_fs10.default.existsSync(file)) {
       return res.sendFile(file);
     }
     return res.send(
@@ -8431,19 +8628,19 @@ Sitemap: https://wilpowerevhub.com/sitemap.xml
     });
     app.use(vite.middlewares);
   } else {
-    const entryDir = process.argv[1] ? import_path9.default.dirname(import_path9.default.resolve(process.argv[1])) : process.cwd();
+    const entryDir = process.argv[1] ? import_path10.default.dirname(import_path10.default.resolve(process.argv[1])) : process.cwd();
     const candidateDistPaths = [
-      import_path9.default.join(entryDir, "dist"),
-      import_path9.default.resolve(entryDir, "..", "dist"),
-      import_path9.default.resolve(entryDir, "..", "public_html"),
-      import_path9.default.resolve(entryDir, "..", "public"),
-      import_path9.default.join(process.cwd(), "dist"),
-      import_path9.default.resolve(process.cwd(), "..", "dist")
+      import_path10.default.join(entryDir, "dist"),
+      import_path10.default.resolve(entryDir, "..", "dist"),
+      import_path10.default.resolve(entryDir, "..", "public_html"),
+      import_path10.default.resolve(entryDir, "..", "public"),
+      import_path10.default.join(process.cwd(), "dist"),
+      import_path10.default.resolve(process.cwd(), "..", "dist")
     ];
-    const distPath = candidateDistPaths.find((p) => import_fs9.default.existsSync(import_path9.default.join(p, "index.html"))) || candidateDistPaths[0];
+    const distPath = candidateDistPaths.find((p) => import_fs10.default.existsSync(import_path10.default.join(p, "index.html"))) || candidateDistPaths[0];
     app.use(import_express.default.static(distPath));
     app.get("*", (_req, res) => {
-      res.sendFile(import_path9.default.join(distPath, "index.html"));
+      res.sendFile(import_path10.default.join(distPath, "index.html"));
     });
   }
   httpServer.listen(PORT, "0.0.0.0", () => {
